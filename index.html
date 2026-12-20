@@ -1,0 +1,596 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="stylesheet" href="/src/styles.css" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>小龙</title>
+    <script type="module" src="/src/main.ts" defer></script>
+  </head>
+  <body>
+    <div id="app" class="app">
+      <header class="titlebar">
+        <div class="brand">
+          <span class="gem" aria-hidden="true"></span>
+          <div class="brand-text">
+            <span class="brand-name">小龙</span>
+          </div>
+        </div>
+        <div class="titlebar-center">
+          <span id="file-name" class="file-name">main.cpp</span>
+          <span id="dirty-dot" class="dirty-dot" title="Sin cambios">●</span>
+        </div>
+        <div class="titlebar-actions">
+          <button id="btn-open-folder" class="btn btn-ghost" title="Abrir carpeta (Ctrl+O)">Abrir carpeta</button>
+          <button id="btn-new-project" class="btn btn-ghost" title="Crear un proyecto C++ nuevo">Nuevo proyecto</button>
+          <button id="btn-save" class="btn btn-ghost" title="Guardar (Ctrl+S)">Guardar</button>
+          <button id="btn-reload" class="btn btn-ghost" title="Recargar desde disco">Recargar</button>
+          <button id="btn-find" class="btn btn-ghost" title="Buscar (Ctrl+F)">Buscar</button>
+          <button id="btn-commands" class="btn btn-ghost" title="Ver comandos y atajos (F1)">Comandos</button>
+          <button id="btn-settings" class="btn btn-ghost" title="Ajustes del editor">Ajustes</button>
+        </div>
+      </header>
+
+      <div class="workspace">
+        <aside class="sidebar">
+          <div class="panel-header">
+            <span class="panel-title">EXPLORADOR</span>
+            <div class="panel-actions">
+              <button id="btn-tree-new-file" class="icon-btn" title="Nuevo archivo (Ctrl+Alt+N)">＋□</button>
+              <button id="btn-tree-new-folder" class="icon-btn" title="Nueva carpeta (Ctrl+Shift+N)">＋▸</button>
+              <button id="btn-tree-rename" class="icon-btn" title="Renombrar (F2)">✎</button>
+              <button id="btn-refresh-tree" class="icon-btn" title="Refrescar">↻</button>
+            </div>
+          </div>
+          <div id="file-tree" class="file-tree">
+            <div class="tree-empty">Abre una carpeta para ver archivos.</div>
+          </div>
+
+          <div class="panel-header panel-header-secondary">
+            <span class="panel-title">CONFIGURACIÓN</span>
+            <div class="panel-actions">
+              <button id="btn-project-configure" class="icon-btn" title="Configurar compilador, flags, targets y rutas">⚙</button>
+              <button id="btn-refresh-config" class="icon-btn" title="Detectar archivos de configuración">↻</button>
+            </div>
+          </div>
+          <div id="project-config" class="project-config">
+            <div class="tree-empty">Abre una carpeta para detectar archivos de configuración.</div>
+          </div>
+
+          <div class="panel-header panel-header-secondary">
+            <span class="panel-title">OUTLINE</span>
+            <div class="panel-actions">
+              <button id="btn-symbol-search" class="icon-btn" title="Buscar símbolos (Ctrl+T)">⌕</button>
+              <button id="btn-refresh-outline" class="icon-btn" title="Refrescar símbolos del documento">↻</button>
+            </div>
+          </div>
+          <div id="outline" class="outline">
+            <div class="tree-empty">Sin símbolos en el archivo activo.</div>
+          </div>
+        </aside>
+
+        <main class="editor-area">
+          <div class="tabbar">
+            <div id="tabs" class="tabs"></div>
+            <div class="tabbar-spacer"></div>
+            <div class="editor-meta" id="editor-meta">UTF-8</div>
+          </div>
+
+          <div id="find-bar" class="find-bar hidden" aria-label="Buscar y reemplazar">
+            <div class="find-row">
+              <div class="find-input-wrap">
+                <span class="find-icon" aria-hidden="true">⌕</span>
+                <input id="find-input" class="find-input" type="text" placeholder="Buscar..." spellcheck="false" />
+              </div>
+              <div class="find-meta">
+                <span id="find-count" class="find-count">0 resultados</span>
+              </div>
+              <div class="find-actions">
+                <button id="btn-find-prev" class="icon-btn" title="Anterior (Shift+Enter)">↑</button>
+                <button id="btn-find-next" class="icon-btn" title="Siguiente (Enter)">↓</button>
+                <button id="btn-toggle-replace" class="icon-btn" title="Mostrar/Ocultar reemplazo">⇄</button>
+                <button id="btn-find-close" class="icon-btn" title="Cerrar (Esc)">×</button>
+              </div>
+            </div>
+            <div class="find-row find-row-secondary">
+              <div class="find-toggles">
+                <button id="opt-case" class="toggle-btn" aria-pressed="false" title="Coincidir mayúsculas/minúsculas">Aa</button>
+                <button id="opt-word" class="toggle-btn" aria-pressed="false" title="Palabra completa">W</button>
+                <button id="opt-regex" class="toggle-btn" aria-pressed="false" title="Usar expresión regular">.*</button>
+              </div>
+              <div class="find-hint" id="find-hint">Búsqueda en archivo actual</div>
+            </div>
+            <div id="replace-row" class="find-row replace-row hidden">
+              <div class="find-input-wrap replace-input-wrap">
+                <span class="find-icon" aria-hidden="true">↳</span>
+                <input id="replace-input" class="find-input" type="text" placeholder="Reemplazar con..." spellcheck="false" />
+              </div>
+              <div class="find-actions replace-actions">
+                <button id="btn-replace" class="btn btn-small" title="Reemplazar selección actual">Reemplazar</button>
+                <button id="btn-replace-all" class="btn btn-small btn-primary" title="Reemplazar todo">Todo</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="editor-shell">
+            <div id="sticky-scroll" class="sticky-scroll hidden" aria-hidden="true"></div>
+            <div class="editor-main">
+              <div id="editor-host" class="editor-host" aria-label="Editor de código"></div>
+              <div id="minimap" class="minimap hidden" aria-hidden="true">
+                <pre id="minimap-content" class="minimap-content"></pre>
+                <div id="minimap-viewport" class="minimap-viewport"></div>
+              </div>
+            </div>
+          </div>
+        </main>
+      </div>
+
+      <footer class="statusbar">
+        <div class="status-left">
+          <span id="lsp-info" class="status-pill" title="Estado del servidor LSP (clangd)">LSP: iniciando…</span>
+          <span id="status-message" class="status-message">Listo</span>
+        </div>
+        <div class="status-right">
+          <span id="diag-info" class="status-link" title="Diagnósticos de clangd">Diag: —</span>
+          <span class="status-sep"></span>
+          <span id="cursor-pos" class="status-link" title="Posición del cursor">Ln 1, Col 1</span>
+        </div>
+      </footer>
+
+      <div id="settings-overlay" class="modal-overlay hidden">
+        <div class="settings-dialog" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+          <div class="settings-header">
+            <span id="settings-title" class="settings-title">AJUSTES DEL EDITOR</span>
+            <button id="btn-settings-close" class="icon-btn" title="Cerrar (Esc)">×</button>
+          </div>
+          <div class="settings-body">
+            <div class="settings-field">
+              <label for="setting-tab-size">Tamaño de tabulación</label>
+              <select id="setting-tab-size" class="settings-select">
+                <option value="2">2</option>
+                <option value="4">4</option>
+                <option value="8">8</option>
+              </select>
+              <span class="settings-help">Columnas que ocupa un nivel de indentación con espacios.</span>
+            </div>
+            <div class="settings-field">
+              <label for="setting-indent-style">Indentación</label>
+              <select id="setting-indent-style" class="settings-select">
+                <option value="spaces">Espacios</option>
+                <option value="tabs">Tabulaciones</option>
+              </select>
+              <span class="settings-help">Carácter insertado por Tab y por la auto-indentación.</span>
+            </div>
+            <div class="settings-field">
+              <label for="setting-line-numbers">Números de línea</label>
+              <select id="setting-line-numbers" class="settings-select">
+                <option value="on">Activados</option>
+                <option value="relative">Relativos</option>
+                <option value="off">Ocultos</option>
+              </select>
+              <span class="settings-help">Muestra numeración absoluta, relativa al cursor u oculta el margen.</span>
+            </div>
+            <label class="settings-check">
+              <input id="setting-auto-indent" type="checkbox" checked />
+              <span><strong>Auto-indentación</strong><small>Indentar automáticamente al pulsar Enter y al escribir.</small></span>
+            </label>
+            <label class="settings-check">
+              <input id="setting-auto-close" type="checkbox" checked />
+              <span><strong>Auto-cierre de corchetes</strong><small>Cierra (), [], {}, '' y ""; al escribir el cierre se salta sobre él.</small></span>
+            </label>
+            <label class="settings-check">
+              <input id="setting-bracket-matching" type="checkbox" checked />
+              <span><strong>Coincidencia visual de brackets</strong><small>Resalta pares (), [] y {} junto al cursor e indica brackets sin cierre.</small></span>
+            </label>
+            <label class="settings-check">
+              <input id="setting-quick-comments" type="checkbox" checked />
+              <span><strong>Comentado rápido (línea y bloque)</strong><small>Habilita Ctrl+/ para línea (//) y Shift+Alt+A para bloque (/* */).</small></span>
+            </label>
+            <label class="settings-check">
+              <input id="setting-code-folding" type="checkbox" checked />
+              <span><strong>Plegado de código (folding)</strong><small>Muestra controles en el margen y atajos para contraer o expandir bloques C++.</small></span>
+            </label>
+            <label class="settings-check">
+              <input id="setting-snippets" type="checkbox" checked />
+              <span><strong>Snippets C++ (plantillas)</strong><small>Autocompletado de plantillas (main, class, for, guard...) con Ctrl+Espacio y Tab.</small></span>
+            </label>
+            <label class="settings-check">
+              <input id="setting-word-highlight" type="checkbox" checked />
+              <span><strong>Resaltar ocurrencias</strong><small>Resalta otras apariciones de la palabra bajo el cursor o selección.</small></span>
+            </label>
+            <label class="settings-check">
+              <input id="setting-sticky-scroll" type="checkbox" checked />
+              <span><strong>Sticky scroll</strong><small>Muestra arriba el contexto (bloque/función) mientras haces scroll.</small></span>
+            </label>
+            <label class="settings-check">
+              <input id="setting-minimap" type="checkbox" />
+              <span><strong>Minimapa</strong><small>Muestra una vista previa compacta del archivo (opcional, desactivable).</small></span>
+            </label>
+            <label class="settings-check">
+              <input id="setting-inlay-hints" type="checkbox" checked />
+              <span><strong>Inlay hints (clangd)</strong><small>Muestra tipos inferidos y nombres de parámetros junto al código.</small></span>
+            </label>
+          </div>
+          <div class="settings-footer">
+            <span class="settings-note">Los cambios se aplican al instante y se guardan automáticamente.</span>
+            <div class="settings-footer-actions">
+              <button id="btn-settings-reset" class="btn btn-small">Restablecer</button>
+              <button id="btn-settings-done" class="btn btn-small btn-primary">Listo</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div id="commands-overlay" class="modal-overlay hidden">
+        <div class="settings-dialog commands-dialog" role="dialog" aria-modal="true" aria-labelledby="commands-title">
+          <div class="settings-header">
+            <span id="commands-title" class="settings-title">COMANDOS Y ATAJOS</span>
+            <button id="btn-commands-close" class="icon-btn" title="Cerrar (Esc)">×</button>
+          </div>
+          <div class="commands-body">
+            <ul class="shortcuts shortcuts-modal">
+              <li><kbd>Ctrl</kbd>+<kbd>F</kbd> <span>Buscar</span></li>
+              <li><kbd>Ctrl</kbd>+<kbd>H</kbd> <span>Reemplazar</span></li>
+              <li><kbd>Ctrl</kbd>+<kbd>G</kbd> <span>Ir a línea</span></li>
+              <li><kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>←/→</kbd> <span>Historial de cursor atrás/adelante</span></li>
+              <li><kbd>Ctrl</kbd>+<kbd>Z</kbd> <span>Deshacer</span></li>
+              <li><kbd>Ctrl</kbd>+<kbd>Y</kbd> <span>Rehacer</span></li>
+              <li><kbd>Tab</kbd> / <kbd>Shift</kbd>+<kbd>Tab</kbd> <span>Indentar / desindentar</span></li>
+              <li><kbd>Enter</kbd> <span>Nueva línea indentada</span></li>
+              <li><kbd>Alt</kbd>+<kbd>Click</kbd> <span>Multi-cursor</span></li>
+              <li><kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>↑/↓</kbd> <span>Cursor arriba/abajo</span></li>
+              <li><kbd>Alt</kbd>+<kbd>Arrastrar</kbd> <span>Selección en columna</span></li>
+              <li><kbd>Alt</kbd>+<kbd>↑/↓</kbd> <span>Mover línea</span></li>
+              <li><kbd>Shift</kbd>+<kbd>Alt</kbd>+<kbd>↓</kbd> <span>Duplicar línea</span></li>
+              <li><kbd>Ctrl</kbd>+<kbd>/</kbd> <span>Comentar / descomentar línea</span></li>
+              <li><kbd>Shift</kbd>+<kbd>Alt</kbd>+<kbd>A</kbd> <span>Comentar / descomentar bloque</span></li>
+              <li><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>\</kbd> <span>Ir al bracket coincidente</span></li>
+              <li><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>[</kbd> / <kbd>]</kbd> <span>Plegar / desplegar bloque</span></li>
+              <li><kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>[</kbd> / <kbd>]</kbd> <span>Plegar / desplegar todo</span></li>
+              <li><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>K</kbd> <span>Eliminar línea</span></li>
+              <li><kbd>Ctrl</kbd>+<kbd>Espacio</kbd> <span>Abrir snippets C++</span></li>
+              <li><kbd>Tab</kbd> / <kbd>Shift</kbd>+<kbd>Tab</kbd> <span>Campos de snippet</span></li>
+              <li><kbd>F1</kbd> <span>Mostrar / ocultar comandos</span></li>
+              <li><kbd>F2</kbd> <span>Renombrar archivo/carpeta activo</span></li>
+              <li><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>N</kbd> <span>Nueva carpeta</span></li>
+              <li><kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>N</kbd> <span>Nuevo archivo</span></li>
+              <li><kbd>F12</kbd> / <kbd>Ctrl</kbd>+<kbd>Click</kbd> <span>Ir a definición</span></li>
+              <li><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F12</kbd> <span>Ir a declaración</span></li>
+              <li><kbd>Alt</kbd>+<kbd>F12</kbd> <span>Ver implementaciones</span></li>
+              <li><kbd>Shift</kbd>+<kbd>F12</kbd> <span>Ver referencias</span></li>
+              <li><kbd>Ctrl</kbd>+<kbd>T</kbd> <span>Buscar símbolos (workspace)</span></li>
+              <li><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>O</kbd> <span>Símbolos del documento</span></li>
+              <li><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>R</kbd> <span>Renombrar símbolo (LSP)</span></li>
+              <li><kbd>Ctrl</kbd>+<kbd>.</kbd> <span>Acciones rápidas / fixes (clangd + clang-tidy)</span></li>
+            </ul>
+            <div class="commands-section-header">
+              <span class="settings-title">ACCIONES DEL PROYECTO Y LSP</span>
+              <span class="commands-section-hint">Todo lo que antes estaba en la barra de estado</span>
+            </div>
+            <div id="commands-actions" class="commands-actions">
+              <button id="cmd-definition" type="button" class="btn btn-small">Ir a definición</button>
+              <button id="cmd-declaration" type="button" class="btn btn-small">Ir a declaración</button>
+              <button id="cmd-implementation" type="button" class="btn btn-small">Implementaciones</button>
+              <button id="cmd-references" type="button" class="btn btn-small">Referencias</button>
+              <button id="cmd-symbols" type="button" class="btn btn-small">Símbolos</button>
+              <button id="cmd-rename-symbol" type="button" class="btn btn-small">Renombrar símbolo</button>
+              <button id="cmd-code-actions" type="button" class="btn btn-small">Acciones rápidas</button>
+              <button id="cmd-configure" type="button" class="btn btn-small">Configurar tarea</button>
+              <button id="cmd-build" type="button" class="btn btn-small">Build</button>
+              <button id="cmd-run" type="button" class="btn btn-small">Run</button>
+              <button id="cmd-test" type="button" class="btn btn-small">Test</button>
+              <button id="cmd-clean" type="button" class="btn btn-small">Limpiar</button>
+              <button id="cmd-config" type="button" class="btn btn-small">Config. del proyecto</button>
+              <button id="cmd-new-project" type="button" class="btn btn-small">Nuevo proyecto</button>
+              <button id="cmd-settings" type="button" class="btn btn-small">Ajustes del editor</button>
+            </div>
+            <div id="commands-status" class="commands-status"></div>
+            <div class="commands-section-header">
+              <span class="settings-title">PLANTILLAS C++ (SNIPPETS)</span>
+              <span class="commands-section-hint">Clic para insertar o escribe el prefijo en el editor</span>
+            </div>
+            <div id="snippet-grid" class="snippet-grid"></div>
+          </div>
+          <div class="settings-footer">
+            <span class="settings-note">Atajos disponibles en el editor C++ (en macOS reemplaza Ctrl por Cmd).</span>
+            <div class="settings-footer-actions">
+              <button id="btn-commands-done" class="btn btn-small btn-primary">Listo</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div id="new-item-overlay" class="modal-overlay hidden">
+        <div class="settings-dialog goto-dialog" role="dialog" aria-modal="true" aria-labelledby="new-item-title">
+          <div class="settings-header">
+            <span id="new-item-title" class="settings-title">NUEVO ELEMENTO</span>
+            <button id="btn-new-item-close" class="icon-btn" title="Cerrar (Esc)">×</button>
+          </div>
+          <div class="goto-body">
+            <div class="find-input-wrap goto-input-wrap">
+              <span id="new-item-icon" class="find-icon" aria-hidden="true">◆</span>
+              <input id="new-item-input" class="find-input" type="text" placeholder="Nombre" spellcheck="false" autocomplete="off" />
+            </div>
+            <div id="new-item-hint" class="goto-hint">Se creará en la raíz del workspace.</div>
+          </div>
+          <div class="settings-footer">
+            <span class="settings-note">Enter para crear · Esc para cancelar</span>
+            <div class="settings-footer-actions">
+              <button id="btn-new-item-cancel" class="btn btn-small">Cancelar</button>
+              <button id="btn-new-item-create" class="btn btn-small btn-primary">Crear</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div id="rename-overlay" class="modal-overlay hidden">
+        <div class="settings-dialog goto-dialog" role="dialog" aria-modal="true" aria-labelledby="rename-title">
+          <div class="settings-header">
+            <span id="rename-title" class="settings-title">RENOMBRAR</span>
+            <button id="btn-rename-close" class="icon-btn" title="Cerrar (Esc)">×</button>
+          </div>
+          <div class="goto-body">
+            <div class="find-input-wrap goto-input-wrap">
+              <span class="find-icon" aria-hidden="true">✎</span>
+              <input id="rename-input" class="find-input" type="text" placeholder="Nuevo nombre" spellcheck="false" autocomplete="off" />
+            </div>
+            <div id="rename-hint" class="goto-hint"></div>
+          </div>
+          <div class="settings-footer">
+            <span class="settings-note">Enter para renombrar · Esc para cancelar</span>
+            <div class="settings-footer-actions">
+              <button id="btn-rename-cancel" class="btn btn-small">Cancelar</button>
+              <button id="btn-rename-confirm" class="btn btn-small btn-primary">Renombrar</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div id="code-actions-overlay" class="modal-overlay hidden">
+        <div class="settings-dialog results-dialog" role="dialog" aria-modal="true" aria-labelledby="code-actions-title">
+          <div class="settings-header">
+            <span id="code-actions-title" class="settings-title">ACCIONES RÁPIDAS</span>
+            <button id="btn-code-actions-close" class="icon-btn" title="Cerrar (Esc)">×</button>
+          </div>
+          <div class="results-body">
+            <div id="code-actions-count" class="results-count">0 acciones</div>
+            <div id="code-actions-list" class="results-list"></div>
+          </div>
+          <div class="settings-footer">
+            <span class="settings-note">Clic en una acción para aplicarla · Esc para cerrar</span>
+            <div class="settings-footer-actions">
+              <button id="btn-code-actions-done" class="btn btn-small btn-primary">Listo</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div id="new-project-overlay" class="modal-overlay hidden">
+        <div class="settings-dialog project-dialog" role="dialog" aria-modal="true" aria-labelledby="new-project-title">
+          <div class="settings-header">
+            <span id="new-project-title" class="settings-title">CREAR PROYECTO C++</span>
+            <button id="btn-new-project-close" class="icon-btn" title="Cerrar (Esc)">×</button>
+          </div>
+          <div class="settings-body project-config-body">
+            <label class="settings-field"><span>Nombre del proyecto (y de la carpeta)</span><input id="new-project-name" class="settings-input" type="text" placeholder="mi-proyecto" spellcheck="false" /></label>
+            <label class="settings-field"><span>Ubicación</span><div class="project-parent-row"><input id="new-project-parent" class="settings-input" type="text" readonly /><button id="btn-new-project-pick" class="btn btn-small" type="button">Elegir…</button></div></label>
+            <div class="project-form-grid">
+              <label class="settings-field"><span>Compilador</span><input id="new-project-compiler" class="settings-input" type="text" value="g++" spellcheck="false" /></label>
+              <label class="settings-field"><span>Estándar C++</span><select id="new-project-standard" class="settings-select">
+                <option value="c++11">C++11</option><option value="c++14">C++14</option>
+                <option value="c++17" selected>C++17</option><option value="c++20">C++20</option><option value="c++23">C++23</option>
+              </select></label>
+              <label class="settings-field"><span>Tipo de objetivo</span><select id="new-project-kind" class="settings-select">
+                <option value="executable">Ejecutable</option><option value="library">Librería estática</option>
+              </select></label>
+              <label class="settings-field"><span>Formato de configuración</span><select id="new-project-format" class="settings-select">
+                <option value="json">.cpp-ide.json</option><option value="toml">.cpp-ide.toml</option>
+              </select></label>
+            </div>
+            <p class="project-note">Se crearán <code>src/main.cpp</code>, <code>include/</code>, <code>CMakeLists.txt</code> y el archivo de configuración.</p>
+            <div class="project-checks">
+              <label class="settings-check"><input id="new-project-clangd" type="checkbox" checked /><span><strong>Generar .clangd</strong></span></label>
+              <label class="settings-check"><input id="new-project-format-file" type="checkbox" checked /><span><strong>Generar .clang-format</strong></span></label>
+              <label class="settings-check"><input id="new-project-gitignore" type="checkbox" checked /><span><strong>Añadir build/ y bin/ a .gitignore</strong></span></label>
+            </div>
+            <div id="new-project-hint" class="goto-hint"></div>
+          </div>
+          <div class="settings-footer">
+            <span class="settings-note">La carpeta se abrirá automáticamente al crear el proyecto.</span>
+            <div class="settings-footer-actions">
+              <button id="btn-new-project-cancel" class="btn btn-small">Cancelar</button>
+              <button id="btn-new-project-create" class="btn btn-small btn-primary">Crear proyecto</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div id="project-config-overlay" class="modal-overlay hidden">
+        <div class="settings-dialog project-dialog" role="dialog" aria-modal="true" aria-labelledby="project-config-title">
+          <div class="settings-header">
+            <span id="project-config-title" class="settings-title">CONFIGURAR PROYECTO C++</span>
+            <button id="btn-project-config-close" class="icon-btn" title="Cerrar (Esc)">×</button>
+          </div>
+          <div class="settings-body project-config-body">
+            <div class="project-form-grid">
+              <label class="settings-field"><span>Nombre del proyecto</span><input id="project-name" class="settings-input" type="text" value="project" spellcheck="false" /></label>
+              <label class="settings-field"><span>Compilador</span><input id="project-compiler" class="settings-input" type="text" value="g++" spellcheck="false" /></label>
+              <label class="settings-field"><span>Estándar C++</span><select id="project-standard" class="settings-select">
+                <option value="c++11">C++11</option><option value="c++14">C++14</option>
+                <option value="c++17" selected>C++17</option><option value="c++20">C++20</option><option value="c++23">C++23</option>
+              </select></label>
+              <label class="settings-field"><span>Tipo de compilación</span><select id="project-build-type" class="settings-select">
+                <option value="Debug">Debug</option><option value="Release">Release</option><option value="RelWithDebInfo">RelWithDebInfo</option>
+              </select></label>
+              <label class="settings-field"><span>Formato de configuración</span><select id="project-format" class="settings-select">
+                <option value="json">.cpp-ide.json</option><option value="toml">.cpp-ide.toml</option>
+              </select></label>
+              <label class="settings-field"><span>Directorio de fuentes</span><input id="project-source-dir" class="settings-input" type="text" value="src" spellcheck="false" /></label>
+              <label class="settings-field"><span>Directorio de build</span><input id="project-build-dir" class="settings-input" type="text" value="build" spellcheck="false" /></label>
+              <label class="settings-field"><span>Directorio del binario</span><input id="project-binary-dir" class="settings-input" type="text" value="bin" spellcheck="false" /></label>
+            </div>
+            <label class="settings-field"><span>Includes (separados por comas)</span><input id="project-includes" class="settings-input" type="text" value="include" spellcheck="false" /></label>
+            <label class="settings-field"><span>Flags de compilación (separadas por espacios)</span><input id="project-flags" class="settings-input" type="text" value="-Wall -Wextra" spellcheck="false" /></label>
+            <div class="project-targets-header">
+              <span>Objetivos (targets)</span>
+              <button id="btn-add-target" type="button" class="btn btn-small">＋ Añadir objetivo</button>
+            </div>
+            <div id="project-targets" class="project-targets"></div>
+            <label class="settings-field"><span>Argumentos para ejecutar</span><input id="project-run-args" class="settings-input" type="text" placeholder="--verbose 42" spellcheck="false" /></label>
+            <div class="project-tasks-header">
+              <span>Runner de tareas (comandos configurables)</span>
+              <span>Vacío = generar desde la configuración</span>
+            </div>
+            <div class="project-task-grid">
+              <label class="settings-field"><span>configure</span><input id="task-configure-command" class="settings-input" type="text" placeholder="cmake -S . -B build ..." spellcheck="false" /></label>
+              <label class="settings-field"><span>build</span><input id="task-build-command" class="settings-input" type="text" placeholder="cmake --build build --parallel" spellcheck="false" /></label>
+              <label class="settings-field"><span>run</span><input id="task-run-command" class="settings-input" type="text" placeholder="./bin/mi-proyecto" spellcheck="false" /></label>
+              <label class="settings-field"><span>test</span><input id="task-test-command" class="settings-input" type="text" placeholder="ctest --test-dir build --output-on-failure" spellcheck="false" /></label>
+            </div>
+            <div class="project-checks">
+              <label class="settings-check"><input id="project-export-cc" type="checkbox" checked /><span><strong>Exportar compile_commands.json</strong><small>Para que clangd use los flags reales.</small></span></label>
+              <label class="settings-check"><input id="project-extra-clangd" type="checkbox" checked /><span><strong>Generar .clangd</strong><small>Apunta a la base de compilación.</small></span></label>
+              <label class="settings-check"><input id="project-extra-format" type="checkbox" checked /><span><strong>Generar .clang-format</strong><small>Estilo LLVM con indentación de 4 espacios.</small></span></label>
+              <label class="settings-check"><input id="project-extra-gitignore" type="checkbox" checked /><span><strong>Añadir build/ y bin/ a .gitignore</strong><small>No versionar artefactos generados.</small></span></label>
+            </div>
+            <div id="project-config-hint" class="goto-hint"></div>
+          </div>
+          <div class="settings-footer">
+            <span class="settings-note">Puedes guardar la configuración sin crear CMakeLists.txt.</span>
+            <div class="settings-footer-actions">
+              <button id="btn-project-config-cancel" class="btn btn-small">Cancelar</button>
+              <button id="btn-project-save-only" class="btn btn-small">Solo guardar</button>
+              <button id="btn-project-reconfigure" class="btn btn-small">Reconfigurar CMake</button>
+              <button id="btn-project-create-cmake" class="btn btn-small btn-primary">Crear CMakeLists.txt</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div id="build-overlay" class="modal-overlay hidden">
+        <div class="settings-dialog results-dialog build-dialog" role="dialog" aria-modal="true" aria-labelledby="build-title">
+          <div class="settings-header">
+            <span id="build-title" class="settings-title">RUNNER DE TAREAS</span>
+            <button id="btn-build-close" class="icon-btn" title="Cerrar (Esc)">×</button>
+          </div>
+          <div class="results-body">
+            <div id="build-status" class="results-count">Sin ejecutar</div>
+            <pre id="build-output" class="build-output">—</pre>
+          </div>
+          <div class="settings-footer">
+            <span class="settings-note">Requiere un proyecto configurado (.cpp-ide.json / .cpp-ide.toml).</span>
+            <div class="settings-footer-actions">
+              <button id="btn-build-clean" class="btn btn-small">Limpiar</button>
+              <button id="btn-build-configure" class="btn btn-small">Configurar</button>
+              <button id="btn-build-test" class="btn btn-small">Test</button>
+              <button id="btn-build-run" class="btn btn-small">Run</button>
+              <button id="btn-build-compile" class="btn btn-small btn-primary">Build</button>
+              <button id="btn-build-done" class="btn btn-small">Listo</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div id="symbol-rename-overlay" class="modal-overlay hidden">
+        <div class="settings-dialog goto-dialog" role="dialog" aria-modal="true" aria-labelledby="symbol-rename-title">
+          <div class="settings-header">
+            <span id="symbol-rename-title" class="settings-title">RENOMBRAR SÍMBOLO</span>
+            <button id="btn-symbol-rename-close" class="icon-btn" title="Cerrar (Esc)">×</button>
+          </div>
+          <div class="goto-body">
+            <div class="find-input-wrap goto-input-wrap">
+              <span class="find-icon" aria-hidden="true">✎</span>
+              <input id="symbol-rename-input" class="find-input" type="text" placeholder="Nuevo nombre del símbolo" spellcheck="false" autocomplete="off" />
+            </div>
+            <div id="symbol-rename-hint" class="goto-hint"></div>
+          </div>
+          <div class="settings-footer">
+            <span class="settings-note">Enter para aplicar · Esc para cancelar</span>
+            <div class="settings-footer-actions">
+              <button id="btn-symbol-rename-cancel" class="btn btn-small">Cancelar</button>
+              <button id="btn-symbol-rename-confirm" class="btn btn-small btn-primary">Renombrar</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div id="symbol-search-overlay" class="modal-overlay hidden">
+        <div class="settings-dialog symbol-dialog" role="dialog" aria-modal="true" aria-labelledby="symbol-search-title">
+          <div class="settings-header">
+            <span id="symbol-search-title" class="settings-title">BUSCAR SÍMBOLOS</span>
+            <button id="btn-symbol-search-close" class="icon-btn" title="Cerrar (Esc)">×</button>
+          </div>
+          <div class="goto-body">
+            <div class="find-input-wrap goto-input-wrap">
+              <span class="find-icon" aria-hidden="true">⌕</span>
+              <input id="symbol-search-input" class="find-input" type="text" placeholder="Escribe para buscar en el workspace (vacío = documento actual)" spellcheck="false" autocomplete="off" />
+            </div>
+            <div id="symbol-search-hint" class="goto-hint">Símbolos del documento activo</div>
+            <div id="symbol-search-results" class="symbol-search-results"></div>
+          </div>
+          <div class="settings-footer">
+            <span class="settings-note">↑/↓ navegar · Enter ir · Esc cerrar</span>
+            <div class="settings-footer-actions">
+              <button id="btn-symbol-search-done" class="btn btn-small btn-primary">Listo</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div id="lsp-results-overlay" class="modal-overlay hidden">
+        <div class="settings-dialog results-dialog" role="dialog" aria-modal="true" aria-labelledby="lsp-results-title">
+          <div class="settings-header">
+            <span id="lsp-results-title" class="settings-title">RESULTADOS LSP</span>
+            <button id="btn-lsp-results-close" class="icon-btn" title="Cerrar (Esc)">×</button>
+          </div>
+          <div class="results-body">
+            <div class="results-count" id="lsp-results-count">0 resultados</div>
+            <div id="lsp-results-list" class="results-list"></div>
+          </div>
+          <div class="settings-footer">
+            <span class="settings-note">Clic en un resultado para ir · Esc para cerrar</span>
+            <div class="settings-footer-actions">
+              <button id="btn-lsp-results-done" class="btn btn-small btn-primary">Listo</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div id="goto-overlay" class="modal-overlay hidden">
+        <div class="settings-dialog goto-dialog" role="dialog" aria-modal="true" aria-labelledby="goto-title">
+          <div class="settings-header">
+            <span id="goto-title" class="settings-title">IR A LÍNEA</span>
+            <button id="btn-goto-close" class="icon-btn" title="Cerrar (Esc)">×</button>
+          </div>
+          <div class="goto-body">
+            <div class="find-input-wrap goto-input-wrap">
+              <span class="find-icon" aria-hidden="true">#</span>
+              <input id="goto-input" class="find-input" type="text" placeholder="Línea o línea:columna (ej. 25 o 25:8)" spellcheck="false" autocomplete="off" />
+            </div>
+            <div id="goto-hint" class="goto-hint">Escribe un número de línea entre 1 y 1</div>
+          </div>
+          <div class="settings-footer">
+            <span class="settings-note">Enter para saltar · Esc para cancelar</span>
+            <div class="settings-footer-actions">
+              <button id="btn-goto-cancel" class="btn btn-small">Cancelar</button>
+              <button id="btn-goto-go" class="btn btn-small btn-primary">Ir</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </body>
+</html>
+v>
+          <div class="settings-footer">
+            <span class="settings-note">Enter para saltar · Esc para cancelar</span>
+            <div class="settings-footer-actions">
+              <button id="btn-goto-cancel" class="btn btn-small">Cancelar</button>
+              <button id="btn-goto-go" class="btn btn-small btn-primary">Ir</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </body>
+</html>

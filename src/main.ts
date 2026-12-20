@@ -1,0 +1,1920 @@
+import { Compartment, EditorState, type Extension } from "@codemirror/state";
+import { EditorView, keymap, lineNumbers, highlightActiveLineGutter, highlightActiveLine, drawSelection, rectangularSelection, crosshairCursor } from "@codemirror/view";
+import { defaultKeymap, history, historyKeymap, indentWithTab, insertNewline, insertNewlineAndIndent, moveLineUp, moveLineDown, copyLineDown, deleteLine, toggleLineComment, toggleBlockComment, toggleComment, addCursorAbove, addCursorBelow, selectLine } from "@codemirror/commands";
+import { acceptCompletion, autocompletion, closeBrackets, closeBracketsKeymap } from "@codemirror/autocomplete";
+import { searchKeymap, highlightSelectionMatches } from "@codemirror/search";
+import { cpp } from "@codemirror/lang-cpp";
+import { bracketMatching, codeFolding, foldAll, foldCode, foldGutter, foldState, unfoldAll, unfoldCode, indentOnInput, indentUnit, syntaxHighlighting, defaultHighlightStyle } from "@codemirror/language";
+
+import { ALLOWED_TAB_SIZES, CPP_SNIPPETS, DEFAULT_SETTINGS } from "./editor/constants";
+import { cppSnippetSource, formatSnippetPreview, insertSnippet } from "./editor/snippets";
+import { loadSettings, saveSettings } from "./editor/settings";
+import { wordHighlightExtension } from "./editor/wordHighlight";
+import { StickyScroll } from "./editor/stickyScroll";
+import { Minimap } from "./editor/minimap";
+import { diagnosticsField, diagnosticsGutter, lspHoverExtension, LspClient, type LspCodeAction, type LspLocation, type LspRenameEdit } from "./editor/lsp";
+import { clearInlayHints, inlayHintsField, setInlayHints } from "./editor/inlayHints";
+import { detectProjectConfig, PROJECT_CONFIG_KINDS, renderProjectConfig } from "./editor/projectConfig";
+import {
+  cleanProject, cmakeStatus, createCmakeProject, DEFAULT_PROJECT_SETTINGS, formatList,
+  loadProjectSettings, newProject, reconfigureCmake, saveProjectSettings, splitList,
+  type ConfigFormat, type ProjectSettings, type ProjectTargetKind,
+} from "./editor/projectSettings";
+import { onTaskOutput, runTask, type TaskId, type TaskOutputEvent } from "./editor/taskRunner";
+import { renderOutline, renderSymbolSearchResults, type SymbolTarget } from "./editor/symbols";
+import { basename, createFile, createFolder, dirname, extname, fileIcon, isTextLike, languageNameForPath, listDir, pathFromUri, pickFolder, readFile, removePath, renamePath, writeFile, type FsEntry } from "./editor/workspace";
+import type { EditorSettings, FindMatch } from "./editor/types";
+
+const BASE_DEFAULT_KEYMAP = defaultKeymap.filter((b) => b.run !== toggleComment && b.run !== toggleBlockComment);
+
+type OpenFile = {
+  path: string;
+  name: string;
+  content: string;
+  savedContent: string;
+  scrollTop: number;
+};
+
+class EditorApp {
+  private view!: EditorView;
+  private cursorPosEl = this.mustGet<HTMLElement>("#cursor-pos");
+  private statusMessageEl = this.mustGet<HTMLElement>("#status-message");
+  private dirtyDotEl = this.mustGet<HTMLElement>("#dirty-dot");
+  private lspInfoEl = this.mustGet<HTMLElement>("#lsp-info");
+  private diagInfoEl = this.mustGet<HTMLElement>("#diag-info");
+  private fileNameEl = this.mustGet<HTMLElement>("#file-name");
+  private editorMetaEl = this.mustGet<HTMLElement>("#editor-meta");
+  private tabsEl = this.mustGet<HTMLElement>("#tabs");
+  private fileTreeEl = this.mustGet<HTMLElement>("#file-tree");
+  private projectConfigEl = this.mustGet<HTMLElement>("#project-config");
+  private outlineEl = this.mustGet<HTMLElement>("#outline");
+
+  private settings: EditorSettings;
+  private indentCompartment = new Compartment();
+  private enterKeymapCompartment = new Compartment();
+  private bracketCompartment = new Compartment();
+  private bracketMatchingCompartment = new Compartment();
+  private commentCompartment = new Compartment();
+  private foldingCompartment = new Compartment();
+  private snippetsCompartment = new Compartment();
+  private wordHighlightCompartment = new Compartment();
+  private inlayHintsCompartment = new Compartment();
+
+  private settingsOverlay = this.mustGet<HTMLElement>("#settings-overlay");
+  private commandsOverlay = this.mustGet<HTMLElement>("#commands-overlay");
+  private commandsDoneBtn = this.mustGet<HTMLButtonElement>("#btn-commands-done");
+  private snippetGridEl = this.mustGet<HTMLElement>("#snippet-grid");
+  private tabSizeSelect = this.mustGet<HTMLSelectElement>("#setting-tab-size");
+  private indentStyleSelect = this.mustGet<HTMLSelectElement>("#setting-indent-style");
+  private autoIndentCheckbox = this.mustGet<HTMLInputElement>("#setting-auto-indent");
+  private autoCloseCheckbox = this.mustGet<HTMLInputElement>("#setting-auto-close");
+  private bracketMatchingCheckbox = this.mustGet<HTMLInputElement>("#setting-bracket-matching");
+  private quickCommentsCheckbox = this.mustGet<HTMLInputElement>("#setting-quick-comments");
+  private codeFoldingCheckbox = this.mustGet<HTMLInputElement>("#setting-code-folding");
+  private snippetsCheckbox = this.mustGet<HTMLInputElement>("#setting-snippets");
+  private wordHighlightCheckbox = this.mustGet<HTMLInputElement>("#setting-word-highlight");
+  private stickyScrollCheckbox = this.mustGet<HTMLInputElement>("#setting-sticky-scroll");
+  private minimapCheckbox = this.mustGet<HTMLInputElement>("#setting-minimap");
+  private inlayHintsCheckbox = this.mustGet<HTMLInputElement>("#setting-inlay-hints");
+
+  private findBar = this.mustGet<HTMLElement>("#find-bar");
+  private findInput = this.mustGet<HTMLInputElement>("#find-input");
+  private replaceInput = this.mustGet<HTMLInputElement>("#replace-input");
+  private replaceRow = this.mustGet<HTMLElement>("#replace-row");
+  private findCountEl = this.mustGet<HTMLElement>("#find-count");
+  private findHintEl = this.mustGet<HTMLElement>("#find-hint");
+  private optCaseBtn = this.mustGet<HTMLButtonElement>("#opt-case");
+  private optWordBtn = this.mustGet<HTMLButtonElement>("#opt-word");
+  private optRegexBtn = this.mustGet<HTMLButtonElement>("#opt-regex");
+
+  private findMatches: FindMatch[] = [];
+  private activeMatchIndex = -1;
+
+  private stickyScroll: StickyScroll;
+  private minimap: Minimap;
+  private lsp: LspClient;
+
+  // Workspace / tabs
+  private workspaceRoot: string | null = null;
+  private openFiles: OpenFile[] = [];
+  private activePath: string | null = null;
+  private expandedDirs = new Set<string>();
+  private outlineTimer: number | null = null;
+  private symbolSearchRows: HTMLElement[] = [];
+  private symbolSearchTargets: SymbolTarget[] = [];
+  private symbolSearchIndex = -1;
+  private inlayHintTimer: number | null = null;
+  private configTimer: number | null = null;
+  private projectConfiguration: ProjectSettings | null = null;
+  private configSummary = "CFG: —";
+  private taskUnlisten: (() => void) | null = null;
+  private currentTask: TaskId | null = null;
+
+  constructor() {
+    this.settings = loadSettings();
+    this.syncSettingsControls();
+    this.renderSnippetGrid();
+    this.stickyScroll = new StickyScroll(this.mustGet<HTMLElement>("#sticky-scroll"));
+    this.minimap = new Minimap(this.mustGet<HTMLElement>("#minimap"));
+    this.lsp = new LspClient();
+
+    const host = this.mustGet<HTMLElement>("#editor-host");
+    const rubyTheme = EditorView.theme({
+      "&": { height: "100%", backgroundColor: "transparent", color: "#f7eef1", fontSize: "14px" },
+      ".cm-scroller": { fontFamily: '"JetBrains Mono", "Fira Code", "Cascadia Code", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace', lineHeight: "1.6", overflow: "auto" },
+      ".cm-content": { padding: "14px 0", caretColor: "#ff5f93" },
+      ".cm-line": { padding: "0 16px 0 10px" },
+      ".cm-gutters": { backgroundColor: "#160d12", color: "#7f6470", border: "none", borderRight: "1px solid #2a151d", paddingRight: "4px" },
+      ".cm-lineNumbers .cm-gutterElement": { padding: "0 10px 0 14px", minWidth: "48px" },
+      ".cm-activeLineGutter": { backgroundColor: "rgba(215, 38, 91, 0.12)", color: "#ff8eb1" },
+      ".cm-activeLine": { backgroundColor: "rgba(215, 38, 91, 0.07)" },
+      "&.cm-focused .cm-cursor, .cm-cursor": { borderLeftColor: "#ff5f93", borderLeftWidth: "2px" },
+      ".cm-selectionBackground, ::selection": { backgroundColor: "rgba(215, 38, 91, 0.28) !important" },
+      "&.cm-focused .cm-selectionBackground": { backgroundColor: "rgba(215, 38, 91, 0.28) !important" },
+      ".cm-panels": { backgroundColor: "#180d12", color: "#f6e9ec" },
+      ".cm-searchMatch": { backgroundColor: "rgba(242, 198, 160, 0.25)", outline: "1px solid rgba(242, 198, 160, 0.35)" },
+      ".cm-searchMatch.cm-searchMatch-selected": { backgroundColor: "rgba(255, 63, 122, 0.35)" },
+      ".cm-selectionMatch": { backgroundColor: "rgba(215, 38, 91, 0.16)" },
+      ".cm-word-highlight": { backgroundColor: "rgba(242, 198, 160, 0.18)", outline: "1px solid rgba(242, 198, 160, 0.35)", borderRadius: "2px" },
+      "&.cm-focused .cm-matchingBracket, .cm-matchingBracket": { backgroundColor: "rgba(242, 198, 160, 0.22)", outline: "1px solid rgba(242, 198, 160, 0.78)", borderRadius: "2px", color: "#fff6eb" },
+      "&.cm-focused .cm-nonmatchingBracket, .cm-nonmatchingBracket": { backgroundColor: "rgba(255, 63, 122, 0.28)", outline: "1px solid rgba(255, 95, 147, 0.9)", borderRadius: "2px", color: "#ffd9e6" },
+      ".cm-tooltip": { backgroundColor: "#1a0f13", border: "1px solid #3a1a24", color: "#f6e9ec" },
+      ".cm-tooltip.cm-tooltip-autocomplete": { backgroundColor: "#1a0f13", border: "1px solid #4a1f2e", borderRadius: "10px", boxShadow: "0 16px 36px rgba(0, 0, 0, 0.5)", overflow: "hidden" },
+      ".cm-tooltip.cm-tooltip-autocomplete > ul": { fontFamily: '"JetBrains Mono", "Fira Code", "Cascadia Code", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace', padding: "4px" },
+      ".cm-tooltip.cm-tooltip-autocomplete > ul > li": { padding: "5px 8px", borderRadius: "6px", color: "#f6e9ec" },
+      ".cm-tooltip.cm-tooltip-autocomplete > ul > li[aria-selected]": { backgroundColor: "rgba(215, 38, 91, 0.28)", color: "#fff4f7", outline: "1px solid rgba(255, 95, 147, 0.45)" },
+      ".cm-completionMatchedText": { color: "#f2c6a0", fontWeight: "700", textDecoration: "none" },
+      ".cm-completionDetail": { color: "#b997a3", fontSize: "11px", marginLeft: "10px" },
+      ".cm-tooltip.cm-completionInfo": { backgroundColor: "#150b0f", border: "1px solid #4a1f2e", borderRadius: "10px", padding: "8px 10px", color: "#e8d4dc" },
+      ".cm-snippetField": { backgroundColor: "rgba(242, 198, 160, 0.16)", outline: "1px solid rgba(242, 198, 160, 0.55)", borderRadius: "3px" },
+      ".cm-snippetFieldPosition": { borderLeft: "2px dotted #f2c6a0" },
+      ".cm-foldGutter .cm-gutterElement": { padding: "0 6px", color: "#a07b88" },
+      ".cm-foldMarker": { display: "inline-block", lineHeight: "1", transition: "color 0.15s ease, transform 0.15s ease" },
+      ".cm-foldGutter .cm-gutterElement:hover .cm-foldMarker": { color: "#ff8eb1" },
+      ".cm-foldMarker.is-closed": { color: "#f2c6a0" },
+      ".cm-foldPlaceholder": { backgroundColor: "rgba(215, 38, 91, 0.16)", border: "1px solid rgba(215, 38, 91, 0.45)", color: "#f2c6a0", borderRadius: "4px", margin: "0 4px", padding: "0 6px", fontSize: "12px", cursor: "pointer" },
+      ".cm-foldPlaceholder:hover": { backgroundColor: "rgba(215, 38, 91, 0.28)", borderColor: "rgba(255, 95, 147, 0.75)", color: "#fff4e6" },
+      ".cm-cursorLayer .cm-cursor-secondary": { borderLeftColor: "#ff8fb0", borderLeftWidth: "2px" },
+      ".cm-selectionLayer .cm-selectionBackground": { backgroundColor: "rgba(215, 38, 91, 0.28)" },
+    }, { dark: true });
+
+    const updateListener = EditorView.updateListener.of((update) => {
+      const foldChanged = update.startState.field(foldState, false) !== update.state.field(foldState, false);
+      if (update.docChanged || update.selectionSet || foldChanged) this.updateStatus();
+      if (update.docChanged) {
+        this.syncActiveContent();
+        this.refreshFindMatches({ preserveActive: true, reveal: false });
+        this.minimap.render();
+        this.lsp.scheduleChange(update.state.doc.toString());
+        this.scheduleInlayHints();
+        this.scheduleOutlineRefresh();
+      }
+      if (update.geometryChanged || update.docChanged || update.viewportChanged) {
+        this.stickyScroll.update();
+        this.minimap.scheduleSync();
+      }
+      if (update.docChanged || update.selectionSet) this.syncDirty();
+    });
+
+    this.view = new EditorView({
+      state: EditorState.create({
+        doc: "",
+        extensions: [
+          lineNumbers(), highlightActiveLineGutter(),
+          diagnosticsGutter,
+          this.foldingCompartment.of(this.foldingExtensions()),
+          drawSelection(), EditorState.allowMultipleSelections.of(true), rectangularSelection(), crosshairCursor(),
+          this.indentCompartment.of(this.indentExtensions()), indentOnInput(),
+          this.bracketMatchingCompartment.of(this.bracketMatchingExtensions()),
+          this.bracketCompartment.of(this.bracketExtensions()),
+          this.snippetsCompartment.of(this.snippetsExtensions()),
+          this.wordHighlightCompartment.of(this.wordHighlightExtensions()),
+          this.inlayHintsCompartment.of(this.inlayHintsExtensions()),
+          diagnosticsField, ...lspHoverExtension(this.lsp),
+          history(), highlightActiveLine(), highlightSelectionMatches(),
+          cpp(), syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
+          this.enterKeymapCompartment.of(this.enterKeymapExtension()),
+          this.commentCompartment.of(this.commentExtensions()),
+          keymap.of([
+            { key: "Mod-Shift-k", run: deleteLine },
+            { key: "Alt-ArrowUp", run: moveLineUp },
+            { key: "Alt-ArrowDown", run: moveLineDown },
+            { key: "Shift-Alt-ArrowDown", run: copyLineDown },
+            { key: "Mod-l", run: selectLine },
+            { key: "Mod-Alt-ArrowUp", run: addCursorAbove },
+            { key: "Mod-Alt-ArrowDown", run: addCursorBelow },
+            ...BASE_DEFAULT_KEYMAP, ...historyKeymap, ...searchKeymap, indentWithTab,
+          ]),
+          EditorView.clickAddsSelectionRange.of((e) => e.altKey),
+          EditorView.lineWrapping, rubyTheme, updateListener,
+        ],
+      }),
+      parent: host,
+    });
+
+    this.stickyScroll.attach(this.view);
+    this.minimap.attach(this.view);
+    this.lsp.setView(this.view);
+    this.lsp.onStatus = (msg) => {
+      this.lspInfoEl.textContent = msg.includes("listo") || msg.includes("conectado") ? "LSP: clangd" : (msg.includes("no disponible") ? "LSP: off" : "LSP: …");
+      this.lspInfoEl.title = msg;
+      this.lspInfoEl.classList.toggle("is-match", msg.includes("listo") || msg.includes("conectado"));
+      this.lspInfoEl.classList.toggle("is-off", msg.includes("no disponible") || msg.includes("error") || msg.includes("detuvo"));
+      this.setStatus(msg);
+      if (msg.includes("listo") || msg.includes("conectado")) {
+        void this.refreshOutline();
+        this.scheduleInlayHints(500);
+      }
+    };
+    this.lsp.onDiagnostics = (summary, diagnostics) => {
+      const errs = diagnostics.filter((d) => d.severity === 1).length;
+      this.diagInfoEl.textContent = `Diag: ${summary}`;
+      this.diagInfoEl.classList.toggle("is-error", errs > 0);
+      this.diagInfoEl.classList.toggle("is-warn", errs === 0 && diagnostics.length > 0);
+    };
+    this.lsp.onNavigate = (target) => void this.navigateToUri(target.uri, target.line, target.character);
+
+    this.applyVisualSettings();
+    this.bindEvents();
+    this.updateStatus();
+    this.renderTabs();
+    this.renderEmptyEditorState();
+    this.setStatus("Listo · abre una carpeta para empezar");
+  }
+
+  private mustGet<T extends Element>(selector: string): T {
+    const el = document.querySelector<T>(selector);
+    if (!el) throw new Error(`No se encontró el elemento: ${selector}`);
+    return el;
+  }
+
+  // -------------------------
+  // Workspace / files
+  // -------------------------
+
+  private getActiveFile(): OpenFile | null {
+    if (!this.activePath) return null;
+    return this.openFiles.find((f) => f.path === this.activePath) ?? null;
+  }
+
+  private renderEmptyEditorState(): void {
+    this.fileNameEl.textContent = "Sin archivo";
+    this.editorMetaEl.textContent = "UTF-8";
+    this.view.dispatch({ changes: { from: 0, to: this.view.state.doc.length, insert: "" }, selection: { anchor: 0 } });
+    this.syncDirty();
+  }
+
+  private openNewItemDialog(kind: "folder" | "file", parent?: string): void {
+    const parentDir = parent ?? this.workspaceRoot;
+    if (!parentDir) {
+      this.setStatus("Abre una carpeta primero para crear un elemento");
+      return;
+    }
+    const overlay = this.mustGet<HTMLElement>("#new-item-overlay");
+    const title = this.mustGet<HTMLElement>("#new-item-title");
+    const icon = this.mustGet<HTMLElement>("#new-item-icon");
+    const input = this.mustGet<HTMLInputElement>("#new-item-input");
+    const hint = this.mustGet<HTMLElement>("#new-item-hint");
+    const createBtn = this.mustGet<HTMLButtonElement>("#btn-new-item-create");
+    const root = parentDir;
+
+    title.textContent = kind === "folder" ? "NUEVA CARPETA" : "NUEVO ARCHIVO";
+    icon.textContent = kind === "folder" ? "▸" : "◆";
+    input.placeholder = kind === "folder" ? "Nombre de la carpeta" : "Nombre (ej. main.cpp)";
+    input.value = "";
+    hint.classList.remove("error");
+    hint.textContent = `Se creará en: ${root}`;
+    createBtn.textContent = kind === "folder" ? "Crear carpeta" : "Crear archivo";
+    overlay.classList.remove("hidden");
+    input.focus();
+
+    const close = () => {
+      overlay.classList.add("hidden");
+      document.removeEventListener("keydown", onKey, true);
+      document.removeEventListener("mousedown", onBackdrop, true);
+    };
+    const submit = async () => {
+      const name = input.value.trim();
+      if (!name) { hint.textContent = "Escribe un nombre válido"; hint.classList.add("error"); input.focus(); return; }
+      try {
+        const path = kind === "folder"
+          ? await createFolder(root, name)
+          : await createFile(root, name, "");
+        close();
+        this.expandPath(root);
+        await this.renderFileTree();
+        if (kind === "folder") {
+          this.setStatus(`Carpeta creada: ${name}`);
+          const row = Array.from(this.fileTreeEl.querySelectorAll<HTMLElement>(".tree-item")).find((el) => el.title === path);
+          row?.scrollIntoView({ block: "nearest" });
+        } else {
+          this.setStatus(`Archivo creado: ${name}`);
+          await this.openFile(path);
+        }
+        this.view.focus();
+      } catch (err) {
+        hint.textContent = String(err);
+        hint.classList.add("error");
+        input.focus();
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") { e.preventDefault(); close(); this.view.focus(); }
+      else if (e.key === "Enter") { e.preventDefault(); void submit(); }
+    };
+    const onBackdrop = (e: MouseEvent) => { if (e.target === overlay) close(); };
+    document.addEventListener("keydown", onKey, true);
+    document.addEventListener("mousedown", onBackdrop, true);
+
+    // Usar onclick (en vez de addEventListener) evita acumular handlers entre aperturas del modal.
+    this.mustGet<HTMLButtonElement>("#btn-new-item-close").onclick = close;
+    this.mustGet<HTMLButtonElement>("#btn-new-item-cancel").onclick = close;
+    createBtn.onclick = () => void submit();
+  }
+
+  private expandPath(path: string): void {
+    if (!this.workspaceRoot) return;
+    const root = this.workspaceRoot.replace(/\\/g, "/");
+    const normalized = path.replace(/\\/g, "/");
+    if (!normalized.startsWith(root)) return;
+    let current = root;
+    this.expandedDirs.add(current);
+    for (const segment of normalized.slice(root.length).split("/").filter(Boolean)) {
+      current += `/${segment}`;
+      this.expandedDirs.add(current);
+    }
+  }
+
+  private showTreeContextMenu(x: number, y: number, entry: FsEntry): void {
+    document.querySelector("#tree-context-menu")?.remove();
+    const menu = document.createElement("div");
+    menu.id = "tree-context-menu";
+    menu.className = "tree-context-menu";
+
+    const addItem = (label: string, fn: () => void, danger = false) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.textContent = label;
+      if (danger) btn.classList.add("danger");
+      btn.addEventListener("click", () => { fn(); menu.remove(); });
+      menu.appendChild(btn);
+    };
+
+    if (entry.is_dir) {
+      addItem("Nuevo archivo aquí", () => this.openNewItemDialog("file", entry.path));
+      addItem("Nueva carpeta aquí", () => this.openNewItemDialog("folder", entry.path));
+    }
+    addItem("Renombrar (F2)", () => this.openRenameDialog(entry));
+    addItem("Eliminar", () => void this.deleteTreeEntry(entry), true);
+
+    menu.style.left = `${x}px`;
+    menu.style.top = `${y}px`;
+    document.body.appendChild(menu);
+    const close = (e: MouseEvent) => { if (!menu.contains(e.target as Node)) { menu.remove(); document.removeEventListener("mousedown", close, true); } };
+    setTimeout(() => document.addEventListener("mousedown", close, true), 0);
+  }
+
+  private openRenameDialog(entry?: FsEntry): void {
+    const active = this.getActiveFile();
+    const target: FsEntry | null = entry ?? (active
+      ? { name: active.name, path: active.path, is_dir: false }
+      : null);
+    if (!target) {
+      this.setStatus("Abre un archivo o selecciona un elemento del árbol para renombrar");
+      return;
+    }
+
+    const overlay = this.mustGet<HTMLElement>("#rename-overlay");
+    const input = this.mustGet<HTMLInputElement>("#rename-input");
+    const hint = this.mustGet<HTMLElement>("#rename-hint");
+    const confirmBtn = this.mustGet<HTMLButtonElement>("#btn-rename-confirm");
+
+    hint.classList.remove("error");
+    hint.textContent = `${dirname(target.path)} · usa un nombre sin / ni \\`;
+    input.value = target.name;
+    overlay.classList.remove("hidden");
+    input.focus();
+    input.select();
+
+    const close = () => {
+      overlay.classList.add("hidden");
+      document.removeEventListener("keydown", onKey, true);
+      document.removeEventListener("mousedown", onBackdrop, true);
+    };
+    const submit = async () => {
+      const name = input.value.trim();
+      if (!name || name === target.name) {
+        hint.textContent = name ? "El nombre no ha cambiado" : "Escribe un nombre válido";
+        hint.classList.add("error");
+        input.focus();
+        return;
+      }
+      if (name === "." || name === ".." || name.includes("/") || name.includes("\\")) {
+        hint.textContent = "El nombre no puede contener separadores de ruta ni ser '.' o '..'";
+        hint.classList.add("error");
+        input.focus();
+        return;
+      }
+      try {
+        const newPath = await renamePath(target.path, `${dirname(target.path)}/${name}`);
+        close();
+
+        // Actualiza las tabs abiertas (y las hijas si se renombró una carpeta).
+        for (const file of this.openFiles) {
+          if (file.path === target.path || (target.is_dir && file.path.startsWith(target.path + "/"))) {
+            file.path = newPath + file.path.slice(target.path.length);
+            file.name = basename(file.path);
+          }
+        }
+        if (this.activePath && (this.activePath === target.path || (target.is_dir && this.activePath.startsWith(target.path + "/")))) {
+          this.activePath = newPath + this.activePath.slice(target.path.length);
+        }
+
+        await this.renderFileTree();
+        this.renderTabs();
+        const current = this.getActiveFile();
+        if (current) {
+          this.fileNameEl.textContent = current.name;
+          this.editorMetaEl.textContent = `UTF-8 · ${languageNameForPath(current.path)}`;
+          const ext = extname(current.path);
+          if ([".c", ".h", ".cpp", ".cc", ".cxx", ".hpp", ".hh", ".hxx"].includes(ext)) {
+            void this.lsp.openDocument(current.path, this.view.state.doc.toString());
+          } else {
+            void this.lsp.closeDocument();
+          }
+        }
+        this.syncDirty();
+        this.setStatus(`Renombrado: ${target.name} → ${name}`);
+        this.view.focus();
+      } catch (err) {
+        hint.textContent = String(err);
+        hint.classList.add("error");
+        input.focus();
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") { e.preventDefault(); close(); this.view.focus(); }
+      else if (e.key === "Enter") { e.preventDefault(); void submit(); }
+    };
+    const onBackdrop = (e: MouseEvent) => { if (e.target === overlay) close(); };
+    document.addEventListener("keydown", onKey, true);
+    document.addEventListener("mousedown", onBackdrop, true);
+
+    // onclick evita acumular handlers entre aperturas del modal.
+    this.mustGet<HTMLButtonElement>("#btn-rename-close").onclick = close;
+    this.mustGet<HTMLButtonElement>("#btn-rename-cancel").onclick = close;
+    confirmBtn.onclick = () => void submit();
+  }
+
+  private async deleteTreeEntry(entry: FsEntry): Promise<void> {
+    const ok = window.confirm(`¿Eliminar "${entry.name}"?${entry.is_dir ? " (carpeta completa)" : ""}`);
+    if (!ok) return;
+    try {
+      if (this.activePath && (this.activePath === entry.path || (entry.is_dir && this.activePath.startsWith(entry.path + "/")))) {
+        const open = this.openFiles.find((f) => f.path === this.activePath) ?? null;
+        if (open) this.closeFile(open.path);
+        else { this.activePath = null; this.renderEmptyEditorState(); }
+      }
+      this.openFiles = this.openFiles.filter((f) => f.path !== entry.path && !(entry.is_dir && f.path.startsWith(entry.path + "/")));
+      await removePath(entry.path);
+      await this.renderFileTree();
+      this.renderTabs();
+      this.setStatus(`Eliminado: ${entry.name}`);
+    } catch (err) {
+      this.setStatus(`Error al eliminar: ${String(err)}`);
+    }
+  }
+
+  private async openFolder(): Promise<void> {
+    try {
+      const folder = await pickFolder();
+      if (folder) await this.openWorkspace(folder);
+    } catch (err) {
+      this.setStatus(`No se pudo abrir carpeta: ${String(err)}`);
+    }
+  }
+
+  private async openWorkspace(folder: string): Promise<void> {
+    this.workspaceRoot = folder;
+    this.expandedDirs.clear();
+    this.expandedDirs.add(folder);
+    await this.renderFileTree();
+    this.setStatus(`Carpeta abierta: ${folder}`);
+    // start LSP with root
+    void this.lsp.start(folder);
+  }
+
+  /** Detecta CMakeLists.txt, compile_commands.json, Makefile, .clangd y .clang-format. */
+  private scheduleProjectConfig(): void {
+    if (this.configTimer !== null) window.clearTimeout(this.configTimer);
+    this.configTimer = window.setTimeout(() => {
+      this.configTimer = null;
+      void this.refreshProjectConfig();
+    }, 120);
+  }
+
+  private async refreshProjectConfig(): Promise<void> {
+    if (!this.workspaceRoot) {
+      this.projectConfigEl.innerHTML = `<div class="tree-empty">Abre una carpeta para detectar archivos de configuración.</div>`;
+      this.configSummary = "CFG: —";
+      this.renderCommandsStatus();
+      return;
+    }
+    const root = this.workspaceRoot;
+    const entries = await detectProjectConfig(root);
+    if (this.workspaceRoot !== root) return;
+    this.projectConfiguration = await loadProjectSettings(root);
+    const cmake = await cmakeStatus(root);
+    if (this.workspaceRoot !== root) return;
+    this.syncTaskInputsFromSettings();
+    renderProjectConfig(
+      this.projectConfigEl,
+      entries,
+      (path) => void this.openFile(path),
+      {
+        onCreateCmake: () => this.openProjectConfigDialog(),
+        onCreateProject: () => this.openNewProjectDialog(),
+        onReconfigure: () => void this.reconfigureProjectCmake(),
+        cmakeStale: cmake?.needs_update ?? false,
+      },
+    );
+    const summary = this.projectConfiguration
+      ? `${this.projectConfiguration.compiler} · ${this.projectConfiguration.standard} · ${this.projectConfiguration.targets.length} target(s)`
+      : "Sin .cpp-ide.json/.toml";
+    this.configSummary = `CFG: ${entries.length}/${PROJECT_CONFIG_KINDS.length} · ${summary}`;
+    this.renderCommandsStatus();
+  }
+
+  private async renderFileTree(): Promise<void> {
+    this.scheduleProjectConfig();
+    this.fileTreeEl.innerHTML = "";
+    if (!this.workspaceRoot) {
+      this.fileTreeEl.innerHTML = `<div class="tree-empty">Abre una carpeta para ver archivos.</div>`;
+      return;
+    }
+    const rootLabel = document.createElement("div");
+    rootLabel.className = "tree-root";
+    rootLabel.textContent = basename(this.workspaceRoot);
+    rootLabel.title = this.workspaceRoot;
+    this.fileTreeEl.appendChild(rootLabel);
+    const container = document.createElement("div");
+    this.fileTreeEl.appendChild(container);
+    await this.renderDir(this.workspaceRoot, container, 0);
+  }
+
+  private async renderDir(dirPath: string, container: HTMLElement, depth: number): Promise<void> {
+    let entries: FsEntry[] = [];
+    try {
+      entries = await listDir(dirPath);
+    } catch (err) {
+      const errEl = document.createElement("div");
+      errEl.className = "tree-empty";
+      errEl.textContent = `Error: ${String(err)}`;
+      container.appendChild(errEl);
+      return;
+    }
+    for (const entry of entries) {
+      const row = document.createElement("button");
+      row.type = "button";
+      row.className = "tree-item";
+      row.style.paddingLeft = `${10 + depth * 14}px`;
+      if (!entry.is_dir && entry.path === this.activePath) row.classList.add("active");
+      const icon = document.createElement("span");
+      const badge = entry.is_dir ? null : fileIcon(entry.path);
+      icon.className = `tree-icon${badge ? ` file-badge ${badge.className}` : ""}`;
+      icon.textContent = entry.is_dir ? (this.expandedDirs.has(entry.path) ? "▾" : "▸") : (badge?.label ?? "◆");
+      const label = document.createElement("span");
+      label.className = "tree-label";
+      label.textContent = entry.name;
+      row.append(icon, label);
+      row.title = entry.path;
+      row.dataset.path = entry.path;
+      row.dataset.name = entry.name;
+      row.dataset.isDir = String(entry.is_dir);
+      row.addEventListener("click", async () => {
+        if (entry.is_dir) {
+          if (this.expandedDirs.has(entry.path)) this.expandedDirs.delete(entry.path);
+          else this.expandedDirs.add(entry.path);
+          await this.renderFileTree();
+        } else {
+          await this.openFile(entry.path);
+        }
+      });
+      row.addEventListener("contextmenu", (e) => { e.preventDefault(); this.showTreeContextMenu(e.clientX, e.clientY, entry); });
+      container.appendChild(row);
+
+      if (entry.is_dir && this.expandedDirs.has(entry.path)) {
+        const child = document.createElement("div");
+        container.appendChild(child);
+        await this.renderDir(entry.path, child, depth + 1);
+      }
+    }
+  }
+
+  private async openFile(path: string, forceText = false): Promise<void> {
+    if (!forceText && !isTextLike(path)) {
+      this.setStatus("Tipo de archivo no soportado para edición de texto");
+      return;
+    }
+    const existing = this.openFiles.find((f) => f.path === path);
+    if (existing) {
+      this.switchToFile(path);
+      return;
+    }
+    try {
+      const content = await readFile(path);
+      const file: OpenFile = { path, name: basename(path), content, savedContent: content, scrollTop: 0 };
+      this.openFiles.push(file);
+      this.switchToFile(path);
+      this.setStatus(`Abierto: ${file.name}`);
+    } catch (err) {
+      this.setStatus(`No se pudo abrir archivo: ${String(err)}`);
+    }
+  }
+
+  private switchToFile(path: string): void {
+    // save current scroll/content
+    const current = this.getActiveFile();
+    if (current) {
+      current.content = this.view.state.doc.toString();
+      current.scrollTop = this.view.scrollDOM.scrollTop;
+    }
+    const next = this.openFiles.find((f) => f.path === path);
+    if (!next) return;
+    this.activePath = next.path;
+    this.view.dispatch({
+      changes: { from: 0, to: this.view.state.doc.length, insert: next.content },
+      selection: { anchor: 0 },
+      scrollIntoView: false,
+    });
+    // restore scroll after DOM update
+    requestAnimationFrame(() => { this.view.scrollDOM.scrollTop = next.scrollTop; this.stickyScroll.update(); this.minimap.render(); this.minimap.scheduleSync(); });
+    this.fileNameEl.textContent = next.name;
+    this.editorMetaEl.textContent = `UTF-8 · ${languageNameForPath(next.path)}`;
+    this.renderTabs();
+    void this.renderFileTree();
+    this.syncDirty();
+    this.refreshFindMatches({ preserveActive: false, reveal: false });
+    this.updateStatus();
+    void this.refreshOutline();
+    // LSP open (only for C/C++/headers)
+    const ext = extname(next.path);
+    const lspLangs = [".c", ".h", ".cpp", ".cc", ".cxx", ".hpp", ".hh", ".hxx"];
+    if (lspLangs.includes(ext)) {
+      if (!this.lspStartedForRoot && this.workspaceRoot) {
+        this.lspStartedForRoot = true;
+        void this.lsp.start(this.workspaceRoot).then(() => this.lsp.openDocument(next.path, next.content));
+      } else {
+        void this.lsp.openDocument(next.path, next.content);
+      }
+    } else {
+      void this.lsp.closeDocument();
+    }
+    this.scheduleInlayHints(700);
+    this.view.focus();
+  }
+
+  private lspStartedForRoot = false;
+
+  private syncActiveContent(): void {
+    const active = this.getActiveFile();
+    if (!active) return;
+    active.content = this.view.state.doc.toString();
+  }
+
+  private closeFile(path: string): void {
+    const idx = this.openFiles.findIndex((f) => f.path === path);
+    if (idx === -1) return;
+    const file = this.openFiles[idx]!;
+    if (file.content !== file.savedContent) {
+      const ok = window.confirm(`"${file.name}" tiene cambios sin guardar. ¿Cerrar de todos modos?`);
+      if (!ok) return;
+    }
+    const wasActive = this.activePath === path;
+    this.openFiles.splice(idx, 1);
+    if (wasActive) {
+      const next = this.openFiles[idx] ?? this.openFiles[idx - 1] ?? null;
+      this.activePath = null;
+      if (next) this.switchToFile(next.path);
+      else {
+        this.view.dispatch({ changes: { from: 0, to: this.view.state.doc.length, insert: "" }, selection: { anchor: 0 } });
+        this.fileNameEl.textContent = "Sin archivo";
+        this.editorMetaEl.textContent = "UTF-8";
+        void this.lsp.closeDocument();
+        this.renderTabs();
+        void this.renderFileTree();
+        this.syncDirty();
+      }
+    } else {
+      this.renderTabs();
+    }
+  }
+
+  private renderTabs(): void {
+    this.tabsEl.innerHTML = "";
+    for (const file of this.openFiles) {
+      const tab = document.createElement("div");
+      tab.className = `tab ${file.path === this.activePath ? "active" : ""}`;
+      tab.title = file.path;
+
+      const dot = document.createElement("span");
+      dot.className = "tab-dot";
+      const label = document.createElement("span");
+      label.className = "tab-label";
+      label.textContent = file.name;
+      const dirty = document.createElement("span");
+      dirty.className = "tab-dirty";
+      dirty.textContent = file.content !== file.savedContent ? "●" : "";
+      const close = document.createElement("button");
+      close.type = "button";
+      close.className = "tab-close";
+      close.textContent = "×";
+      close.title = "Cerrar";
+      close.addEventListener("click", (e) => { e.stopPropagation(); this.closeFile(file.path); });
+
+      tab.addEventListener("click", () => this.switchToFile(file.path));
+      tab.append(dot, label, dirty, close);
+      this.tabsEl.appendChild(tab);
+    }
+  }
+
+  private async saveActiveFile(): Promise<void> {
+    const active = this.getActiveFile();
+    if (!active) { this.setStatus("No hay archivo activo para guardar"); return; }
+    active.content = this.view.state.doc.toString();
+    try {
+      await writeFile(active.path, active.content);
+      active.savedContent = active.content;
+      this.syncDirty();
+      this.renderTabs();
+      void this.refreshOutline();
+      this.setStatus(`Guardado: ${active.name}`);
+    } catch (err) {
+      this.setStatus(`Error al guardar: ${String(err)}`);
+    }
+  }
+
+  private async reloadActiveFile(): Promise<void> {
+    const active = this.getActiveFile();
+    if (!active) { this.setStatus("No hay archivo activo para recargar"); return; }
+    if (active.content !== active.savedContent) {
+      const ok = window.confirm(`"${active.name}" tiene cambios sin guardar. ¿Recargar desde disco y perder cambios?`);
+      if (!ok) return;
+    }
+    try {
+      const content = await readFile(active.path);
+      active.content = content;
+      active.savedContent = content;
+      this.view.dispatch({ changes: { from: 0, to: this.view.state.doc.length, insert: content }, selection: { anchor: 0 } });
+      this.syncDirty();
+      this.renderTabs();
+      this.minimap.render();
+      this.lsp.scheduleChange(content);
+      // force push
+      void this.lsp.openDocument(active.path, content);
+      void this.refreshOutline();
+      this.scheduleInlayHints(700);
+      this.setStatus(`Recargado: ${active.name}`);
+    } catch (err) {
+      this.setStatus(`No se pudo recargar: ${String(err)}`);
+    }
+  }
+
+  // -------------------------
+  // Editor settings
+  // -------------------------
+
+  private indentString(): string { return this.settings.indentStyle === "tabs" ? "\t" : " ".repeat(this.settings.tabSize); }
+  private indentExtensions(): Extension[] { return [EditorState.tabSize.of(this.settings.tabSize), indentUnit.of(this.indentString())]; }
+  private bracketExtensions(): Extension[] { return this.settings.autoCloseBrackets ? [closeBrackets(), keymap.of(closeBracketsKeymap)] : []; }
+  private bracketMatchingExtensions(): Extension[] { return this.settings.bracketMatching ? [bracketMatching()] : []; }
+  private runLineComment = (view: EditorView): boolean => { const handled = toggleLineComment({ state: view.state, dispatch: view.dispatch }); if (handled) this.setStatus("Comentario de línea alternado (//)"); return handled; };
+  private runBlockComment = (view: EditorView): boolean => { const handled = toggleBlockComment({ state: view.state, dispatch: view.dispatch }); if (handled) this.setStatus("Comentario de bloque alternado (/* */)"); return handled; };
+  private commentExtensions(): Extension[] {
+    if (!this.settings.quickComments) return [];
+    return [keymap.of([{ key: "Mod-/", run: this.runLineComment }, { key: "Alt-A", mac: "Ctrl-A", run: this.runBlockComment }, { key: "Shift-Alt-a", mac: "Shift-Ctrl-a", run: this.runBlockComment }])];
+  }
+  private runFoldCommand = (command: (view: EditorView) => boolean, message: string) => (view: EditorView): boolean => { const handled = command(view); if (handled) this.setStatus(message); return handled; };
+  private foldingExtensions(): Extension[] {
+    if (!this.settings.codeFolding) return [];
+    return [
+      foldGutter({ markerDOM: (open) => { const m = document.createElement("span"); m.className = `cm-foldMarker ${open ? "is-open" : "is-closed"}`; m.textContent = open ? "▾" : "▸"; m.title = open ? "Plegar bloque" : "Desplegar bloque"; return m; } }),
+      codeFolding({ preparePlaceholder: (state, range) => Math.max(0, state.doc.lineAt(range.to).number - state.doc.lineAt(range.from).number), placeholderDOM: (_v, onclick, lineSpan: number) => { const el = document.createElement("span"); el.className = "cm-foldPlaceholder"; el.textContent = lineSpan > 0 ? `… ${lineSpan} lín.` : "…"; el.title = "Clic para desplegar"; el.onclick = onclick; return el; } }),
+      keymap.of([
+        { key: "Ctrl-Shift-[", mac: "Cmd-Alt-[", run: this.runFoldCommand(foldCode, "Bloque plegado") },
+        { key: "Ctrl-Shift-]", mac: "Cmd-Alt-]", run: this.runFoldCommand(unfoldCode, "Bloque desplegado") },
+        { key: "Ctrl-Alt-[", run: this.runFoldCommand(foldAll, "Todos los bloques plegados") },
+        { key: "Ctrl-Alt-]", run: this.runFoldCommand(unfoldAll, "Todos los bloques desplegados") },
+      ]),
+    ];
+  }
+  private snippetsExtensions(): Extension[] {
+    const lspSource = (ctx: any) => this.lsp.completion(ctx);
+    const sources: any[] = [lspSource];
+    if (this.settings.snippets) sources.push(cppSnippetSource);
+    return [autocompletion({ override: sources, activateOnTyping: true, icons: true }), keymap.of([{ key: "Tab", run: acceptCompletion }])];
+  }
+  private wordHighlightExtensions(): Extension[] { return this.settings.wordHighlight ? [wordHighlightExtension()] : []; }
+  private inlayHintsExtensions(): Extension[] { return this.settings.inlayHints ? [inlayHintsField] : []; }
+
+  /** Pide a clangd las inlay hints y las pinta sobre el documento activo. */
+  private async refreshInlayHints(): Promise<void> {
+    if (!this.settings.inlayHints || !this.lsp.isReady()) {
+      if (this.view.state.field(inlayHintsField, false)) this.view.dispatch({ effects: clearInlayHints.of(undefined) });
+      return;
+    }
+    const uri = this.lsp.getUri();
+    const hints = await this.lsp.inlayHints();
+    if (!this.settings.inlayHints || !this.lsp.isReady() || this.lsp.getUri() !== uri) return;
+    if (this.view.state.field(inlayHintsField, false)) this.view.dispatch({ effects: setInlayHints.of(hints) });
+  }
+
+  /** Debounce para no saturar clangd mientras se escribe. */
+  private scheduleInlayHints(delay = 400): void {
+    if (this.inlayHintTimer !== null) window.clearTimeout(this.inlayHintTimer);
+    this.inlayHintTimer = window.setTimeout(() => {
+      this.inlayHintTimer = null;
+      void this.refreshInlayHints();
+    }, delay);
+  }
+
+  private renderSnippetGrid(): void {
+    this.snippetGridEl.textContent = "";
+    for (const def of CPP_SNIPPETS) {
+      const btn = document.createElement("button"); btn.type = "button"; btn.className = "snippet-chip"; btn.title = `${def.detail}\n\n${formatSnippetPreview(def.template)}`;
+      const code = document.createElement("code"); code.textContent = def.label;
+      const label = document.createElement("span"); label.textContent = def.detail;
+      btn.append(code, label);
+      btn.addEventListener("click", () => { this.closeCommands(); insertSnippet(this.view, def); this.setStatus(`Snippet '${def.label}' insertado`); });
+      this.snippetGridEl.appendChild(btn);
+    }
+  }
+  private enterKeymapExtension(): Extension {
+    const run = (view: EditorView): boolean => { const command = this.settings.autoIndent ? insertNewlineAndIndent : insertNewline; return command({ state: view.state, dispatch: view.dispatch }); };
+    return keymap.of([{ key: "Enter", run, shift: run }]);
+  }
+  private applySettings(status?: string): void {
+    this.view.dispatch({ effects: [this.indentCompartment.reconfigure(this.indentExtensions()), this.enterKeymapCompartment.reconfigure(this.enterKeymapExtension()), this.bracketCompartment.reconfigure(this.bracketExtensions()), this.bracketMatchingCompartment.reconfigure(this.bracketMatchingExtensions()), this.commentCompartment.reconfigure(this.commentExtensions()), this.foldingCompartment.reconfigure(this.foldingExtensions()), this.snippetsCompartment.reconfigure(this.snippetsExtensions()), this.wordHighlightCompartment.reconfigure(this.wordHighlightExtensions()), this.inlayHintsCompartment.reconfigure(this.inlayHintsExtensions())] });
+    this.syncSettingsControls(); saveSettings(this.settings); this.applyVisualSettings();
+    this.scheduleInlayHints(150);
+    if (status) this.setStatus(status);
+  }
+  private applyVisualSettings(): void { this.stickyScroll.setEnabled(this.settings.stickyScroll); this.minimap.setEnabled(this.settings.minimap); }
+
+  /** Estado detallado del editor, ahora dentro del panel de Comandos. */
+  private renderCommandsStatus(): void {
+    const el = document.querySelector<HTMLElement>("#commands-status");
+    if (!el || !this.view) return;
+    const state = this.view.state;
+    const main = state.selection.main;
+    const line = state.doc.lineAt(main.head);
+    const indent = this.settings.indentStyle === "tabs" ? "Tabs" : "Espacios";
+    const ranges = state.selection.ranges.length;
+    el.textContent = [
+      `Ln ${line.number}, Col ${main.head - line.from + 1}`,
+      `Sel ${Math.abs(main.to - main.from)}`,
+      `${state.doc.lines} ${state.doc.lines === 1 ? "línea" : "líneas"}`,
+      `${ranges} ${ranges === 1 ? "cursor" : "cursores"}`,
+      `${indent}: ${this.settings.tabSize}`,
+      `Brackets: ${this.settings.bracketMatching ? "On" : "Off"}`,
+      `Plegado: ${this.settings.codeFolding ? "On" : "Off"}`,
+      `Snippets: ${this.settings.snippets ? "On" : "Off"}`,
+      `Inlay hints: ${this.settings.inlayHints ? "On" : "Off"}`,
+      this.configSummary,
+    ].join(" · ");
+  }
+
+  private syncSettingsControls(): void {
+    this.tabSizeSelect.value = String(this.settings.tabSize); this.indentStyleSelect.value = this.settings.indentStyle;
+    this.autoIndentCheckbox.checked = this.settings.autoIndent; this.autoCloseCheckbox.checked = this.settings.autoCloseBrackets;
+    this.bracketMatchingCheckbox.checked = this.settings.bracketMatching; this.quickCommentsCheckbox.checked = this.settings.quickComments;
+    this.codeFoldingCheckbox.checked = this.settings.codeFolding; this.snippetsCheckbox.checked = this.settings.snippets;
+    this.wordHighlightCheckbox.checked = this.settings.wordHighlight; this.stickyScrollCheckbox.checked = this.settings.stickyScroll; this.minimapCheckbox.checked = this.settings.minimap;
+    this.inlayHintsCheckbox.checked = this.settings.inlayHints;
+    this.renderCommandsStatus();
+  }
+  private openSettings(): void { this.commandsOverlay.classList.add("hidden"); this.syncSettingsControls(); this.settingsOverlay.classList.remove("hidden"); this.tabSizeSelect.focus(); this.setStatus("Ajustes del editor"); }
+  private closeSettings(): void { this.settingsOverlay.classList.add("hidden"); this.view.focus(); }
+  private openCommands(): void { this.settingsOverlay.classList.add("hidden"); this.renderCommandsStatus(); this.commandsOverlay.classList.remove("hidden"); this.commandsDoneBtn.focus(); this.setStatus("Comandos y atajos"); }
+  private closeCommands(): void { this.commandsOverlay.classList.add("hidden"); this.view.focus(); }
+
+  private bindEvents(): void {
+    const on = (id: string, fn: () => void) => document.querySelector<HTMLButtonElement>(id)?.addEventListener("click", fn);
+    on("#btn-open-folder", () => void this.openFolder());
+    on("#btn-new-project", () => this.openNewProjectDialog());
+    on("#btn-save", () => void this.saveActiveFile());
+    on("#btn-reload", () => void this.reloadActiveFile());
+    on("#btn-tree-new-folder", () => this.openNewItemDialog("folder"));
+    on("#btn-tree-new-file", () => this.openNewItemDialog("file"));
+    on("#btn-tree-rename", () => this.openRenameDialog());
+    on("#btn-refresh-tree", () => void this.renderFileTree());
+    on("#btn-refresh-config", () => void this.refreshProjectConfig());
+    on("#btn-project-configure", () => this.openProjectConfigDialog());
+    on("#btn-symbol-search", () => this.openSymbolSearch());
+    on("#btn-refresh-outline", () => { void this.refreshOutline().then(() => this.setStatus("Outline actualizado")); });
+
+    // Acciones movidas de la barra de estado al panel de Comandos
+    on("#cmd-definition", () => { this.closeCommands(); void this.lspGoTo("definition"); });
+    on("#cmd-declaration", () => { this.closeCommands(); void this.lspGoTo("declaration"); });
+    on("#cmd-implementation", () => { this.closeCommands(); void this.showImplementations(); });
+    on("#cmd-references", () => { this.closeCommands(); void this.showReferences(); });
+    on("#cmd-symbols", () => { this.closeCommands(); this.openSymbolSearch(); });
+    on("#cmd-rename-symbol", () => { this.closeCommands(); void this.openSymbolRenameDialog(); });
+    on("#cmd-code-actions", () => { this.closeCommands(); void this.openCodeActions(); });
+    on("#cmd-configure", () => { this.closeCommands(); void this.openBuildPanel("configure"); });
+    on("#cmd-build", () => { this.closeCommands(); void this.openBuildPanel("build"); });
+    on("#cmd-run", () => { this.closeCommands(); void this.openBuildPanel("run"); });
+    on("#cmd-test", () => { this.closeCommands(); void this.openBuildPanel("test"); });
+    on("#cmd-clean", () => { this.closeCommands(); void this.cleanWorkspace(); });
+    on("#cmd-config", () => {
+      this.closeCommands();
+      this.projectConfigEl.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    });
+    on("#cmd-new-project", () => { this.closeCommands(); this.openNewProjectDialog(); });
+    on("#cmd-settings", () => this.openSettings());
+
+    // Settings
+    on("#btn-settings", () => this.openSettings());
+    on("#btn-settings-close", () => this.closeSettings());
+    on("#btn-settings-done", () => this.closeSettings());
+    on("#btn-settings-reset", () => { this.settings = { ...DEFAULT_SETTINGS }; this.syncSettingsControls(); this.applySettings("Ajustes del editor restablecidos"); });
+    this.settingsOverlay.addEventListener("mousedown", (e) => { if (e.target === this.settingsOverlay) this.closeSettings(); });
+
+    // Commands
+    this.mustGet<HTMLButtonElement>("#btn-commands").addEventListener("click", () => this.openCommands());
+    this.mustGet<HTMLButtonElement>("#btn-commands-close").addEventListener("click", () => this.closeCommands());
+    this.commandsDoneBtn.addEventListener("click", () => this.closeCommands());
+    this.commandsOverlay.addEventListener("mousedown", (e) => { if (e.target === this.commandsOverlay) this.closeCommands(); });
+
+    this.tabSizeSelect.addEventListener("change", () => { const v = Number(this.tabSizeSelect.value); if (!ALLOWED_TAB_SIZES.some((s) => s === v)) return; this.settings.tabSize = v; this.applySettings(`Tamaño de tabulación: ${v}`); });
+    this.indentStyleSelect.addEventListener("change", () => { this.settings.indentStyle = this.indentStyleSelect.value === "tabs" ? "tabs" : "spaces"; this.applySettings(this.settings.indentStyle === "tabs" ? "Indentación con tabulaciones" : "Indentación con espacios"); });
+    this.autoIndentCheckbox.addEventListener("change", () => { this.settings.autoIndent = this.autoIndentCheckbox.checked; this.applySettings(this.settings.autoIndent ? "Auto-indentación activada" : "Auto-indentación desactivada"); });
+    this.autoCloseCheckbox.addEventListener("change", () => { this.settings.autoCloseBrackets = this.autoCloseCheckbox.checked; this.applySettings(this.settings.autoCloseBrackets ? "Auto-cierre de corchetes activado" : "Auto-cierre de corchetes desactivado"); });
+    this.bracketMatchingCheckbox.addEventListener("change", () => { this.settings.bracketMatching = this.bracketMatchingCheckbox.checked; this.applySettings(this.settings.bracketMatching ? "Coincidencia de brackets activada" : "Coincidencia de brackets desactivada"); });
+    this.quickCommentsCheckbox.addEventListener("change", () => { this.settings.quickComments = this.quickCommentsCheckbox.checked; this.applySettings(this.settings.quickComments ? "Comentado rápido activado" : "Comentado rápido desactivado"); });
+    this.codeFoldingCheckbox.addEventListener("change", () => { this.settings.codeFolding = this.codeFoldingCheckbox.checked; this.applySettings(this.settings.codeFolding ? "Plegado de código activado" : "Plegado de código desactivado"); });
+    this.snippetsCheckbox.addEventListener("change", () => { this.settings.snippets = this.snippetsCheckbox.checked; this.applySettings(this.settings.snippets ? "Snippets C++ activados" : "Snippets C++ desactivados"); });
+    this.wordHighlightCheckbox.addEventListener("change", () => { this.settings.wordHighlight = this.wordHighlightCheckbox.checked; this.applySettings(this.settings.wordHighlight ? "Resaltado de ocurrencias activado" : "Resaltado de ocurrencias desactivado"); });
+    this.stickyScrollCheckbox.addEventListener("change", () => { this.settings.stickyScroll = this.stickyScrollCheckbox.checked; this.applySettings(this.settings.stickyScroll ? "Sticky scroll activado" : "Sticky scroll desactivado"); });
+    this.minimapCheckbox.addEventListener("change", () => { this.settings.minimap = this.minimapCheckbox.checked; this.applySettings(this.settings.minimap ? "Minimapa activado" : "Minimapa desactivado"); });
+    this.inlayHintsCheckbox.addEventListener("change", () => { this.settings.inlayHints = this.inlayHintsCheckbox.checked; this.applySettings(this.settings.inlayHints ? "Inlay hints activados" : "Inlay hints desactivados"); });
+
+    // Find / Replace
+    this.mustGet<HTMLButtonElement>("#btn-find").addEventListener("click", () => this.openFindBar(false));
+    this.mustGet<HTMLButtonElement>("#btn-find-close").addEventListener("click", () => this.closeFindBar());
+    this.mustGet<HTMLButtonElement>("#btn-find-next").addEventListener("click", () => this.findNext(1));
+    this.mustGet<HTMLButtonElement>("#btn-find-prev").addEventListener("click", () => this.findNext(-1));
+    this.mustGet<HTMLButtonElement>("#btn-toggle-replace").addEventListener("click", () => this.toggleReplaceRow());
+    this.mustGet<HTMLButtonElement>("#btn-replace").addEventListener("click", () => this.replaceCurrentMatch());
+    this.mustGet<HTMLButtonElement>("#btn-replace-all").addEventListener("click", () => this.replaceAllMatches());
+    this.optCaseBtn.addEventListener("click", () => this.toggleFindOption(this.optCaseBtn, "Coincidir mayúsculas/minúsculas"));
+    this.optWordBtn.addEventListener("click", () => this.toggleFindOption(this.optWordBtn, "Palabra completa"));
+    this.optRegexBtn.addEventListener("click", () => this.toggleFindOption(this.optRegexBtn, "Expresión regular"));
+    this.findInput.addEventListener("input", () => this.refreshFindMatches({ preserveActive: false, reveal: false }));
+    this.findInput.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); this.findNext(e.shiftKey ? -1 : 1); } else if (e.key === "Escape") { e.preventDefault(); this.closeFindBar(); } });
+    this.replaceInput.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); if (e.ctrlKey || e.metaKey) this.replaceAllMatches(); else this.replaceCurrentMatch(); } else if (e.key === "Escape") { e.preventDefault(); this.closeFindBar(); } });
+
+    window.addEventListener("keydown", (e) => this.handleGlobalKeydown(e), true);
+    this.view.scrollDOM.addEventListener("scroll", () => { this.stickyScroll.update(); this.minimap.scheduleSync(); });
+
+    // LSP go-to-definition: Ctrl+Click (también abre el archivo destino si está en otro archivo)
+    this.view.dom.addEventListener("mousedown", async (event) => {
+      if (!(event.ctrlKey || event.metaKey)) return;
+      const pos = this.view.posAtCoords({ x: event.clientX, y: event.clientY });
+      if (pos == null) return;
+      const line = this.view.state.doc.lineAt(pos);
+      const ok = await this.lsp.goTo("definition", { line: line.number - 1, character: pos - line.from });
+      if (ok) event.preventDefault();
+    });
+  }
+
+  private handleGlobalKeydown(event: KeyboardEvent): void {
+    const settingsOpen = !this.settingsOverlay.classList.contains("hidden");
+    const commandsOpen = !this.commandsOverlay.classList.contains("hidden");
+    if (event.key === "Escape") {
+      if (settingsOpen) { event.preventDefault(); this.closeSettings(); return; }
+      if (commandsOpen) { event.preventDefault(); this.closeCommands(); return; }
+      for (const selector of ["#new-project-overlay", "#project-config-overlay", "#build-overlay"]) {
+        const overlay = document.querySelector<HTMLElement>(selector);
+        if (overlay && !overlay.classList.contains("hidden")) {
+          event.preventDefault();
+          overlay.classList.add("hidden");
+          this.view.focus();
+          return;
+        }
+      }
+    }
+    if (event.key === "F1") { event.preventDefault(); if (commandsOpen) this.closeCommands(); else this.openCommands(); return; }
+    if (settingsOpen || commandsOpen) return;
+    const modalOpen = ["#rename-overlay", "#new-item-overlay", "#lsp-results-overlay", "#symbol-search-overlay", "#symbol-rename-overlay", "#code-actions-overlay", "#new-project-overlay", "#project-config-overlay", "#build-overlay"].some((sel) => {
+      const el = document.querySelector(sel);
+      return !!el && !el.classList.contains("hidden");
+    });
+    if (modalOpen) return;
+    if (event.key === "F12") {
+      event.preventDefault();
+      if (event.shiftKey && (event.ctrlKey || event.metaKey)) void this.lspGoTo("declaration");
+      else if (event.altKey) void this.showImplementations();
+      else if (event.shiftKey) void this.showReferences();
+      else void this.lspGoTo("definition");
+      return;
+    }
+    if (event.key === "F2") {
+      event.preventDefault();
+      const row = (document.activeElement as HTMLElement | null)?.closest?.(".tree-item") as HTMLElement | null;
+      if (row?.dataset.path) {
+        this.openRenameDialog({
+          name: row.dataset.name ?? basename(row.dataset.path),
+          path: row.dataset.path,
+          is_dir: row.dataset.isDir === "true",
+        });
+      } else {
+        this.openRenameDialog();
+      }
+      return;
+    }
+    const mod = event.ctrlKey || event.metaKey;
+    if (!mod) return;
+    const key = event.key.toLowerCase();
+    if (key === "f") { event.preventDefault(); this.openFindBar(false); }
+    else if (key === "h") { event.preventDefault(); this.openFindBar(true); }
+    else if (key === "s") { event.preventDefault(); void this.saveActiveFile(); }
+    else if (key === "o" && event.shiftKey) { event.preventDefault(); this.openSymbolSearch(""); }
+    else if (key === "o") { event.preventDefault(); void this.openFolder(); }
+    else if (key === "n" && event.shiftKey) { event.preventDefault(); this.openNewItemDialog("folder"); }
+    else if (key === "n" && event.altKey) { event.preventDefault(); this.openNewItemDialog("file"); }
+    else if (key === "t") { event.preventDefault(); this.openSymbolSearch(); }
+    else if (key === "r" && event.shiftKey) { event.preventDefault(); void this.openSymbolRenameDialog(); }
+    else if (key === "." && !event.shiftKey) { event.preventDefault(); void this.openCodeActions(); }
+  }
+
+  private async lspGoTo(kind: "definition" | "declaration"): Promise<void> {
+    const label = kind === "definition" ? "Definición" : "Declaración";
+    const ok = await this.lsp.goTo(kind);
+    this.setStatus(ok ? `${label} (LSP)` : `No se encontró ${label.toLowerCase()} (LSP)`);
+  }
+
+  private async showImplementations(): Promise<void> {
+    const locations = await this.lsp.implementation();
+    await this.handleLspLocations("Implementaciones", "implementación", locations);
+  }
+
+  private async showReferences(): Promise<void> {
+    const locations = await this.lsp.references();
+    await this.handleLspLocations("Referencias", "referencia", locations);
+  }
+
+  private async handleLspLocations(title: string, singular: string, locations: LspLocation[]): Promise<void> {
+    if (locations.length === 0) {
+      this.setStatus(`No se encontraron ${singular}s (LSP)`);
+      return;
+    }
+    if (locations.length === 1) {
+      const ok = await this.lsp.navigate(locations[0]!);
+      this.setStatus(ok ? `${title} (LSP)` : `No se pudo abrir ${singular} (LSP)`);
+      return;
+    }
+    await this.showLspResultsPanel(title, locations);
+    this.setStatus(`${locations.length} ${singular}s encontradas (LSP)`);
+  }
+
+  private async navigateToUri(uri: string, line: number, character: number): Promise<void> {
+    const path = pathFromUri(uri);
+    if (!path) return;
+    if (this.activePath !== path) {
+      if (!this.openFiles.some((f) => f.path === path)) await this.openFile(path, true);
+      else this.switchToFile(path);
+    }
+    if (this.activePath === path) this.goToLspPosition(line, character);
+  }
+
+  private async showLspResultsPanel(title: string, locations: LspLocation[]): Promise<void> {
+    const overlay = this.mustGet<HTMLElement>("#lsp-results-overlay");
+    const heading = this.mustGet<HTMLElement>("#lsp-results-title");
+    const list = this.mustGet<HTMLElement>("#lsp-results-list");
+    const count = this.mustGet<HTMLElement>("#lsp-results-count");
+    heading.textContent = title.toUpperCase();
+    count.textContent = `${locations.length} resultados`;
+    list.textContent = "";
+    overlay.classList.remove("hidden");
+
+    const close = () => {
+      overlay.classList.add("hidden");
+      document.removeEventListener("keydown", onKey, true);
+    };
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") { e.preventDefault(); close(); this.view.focus(); } };
+    document.addEventListener("keydown", onKey, true);
+    this.mustGet<HTMLButtonElement>("#btn-lsp-results-close").onclick = close;
+    this.mustGet<HTMLButtonElement>("#btn-lsp-results-done").onclick = () => { close(); this.view.focus(); };
+
+    for (const loc of locations) {
+      const path = pathFromUri(loc.uri);
+      const open = this.openFiles.find((f) => f.path === path);
+      let text = "";
+      if (open) {
+        text = (open.content.split(/\r?\n/)[loc.range.start.line] ?? "").trim();
+      } else {
+        try {
+          const content = await readFile(path);
+          text = (content.split(/\r?\n/)[loc.range.start.line] ?? "").trim();
+        } catch { /* archivo no legible: se muestra solo la ubicación */ }
+      }
+      if (overlay.classList.contains("hidden")) return;
+
+      const row = document.createElement("button");
+      row.type = "button";
+      row.className = "lsp-result-row";
+      row.title = path;
+      const where = document.createElement("span");
+      where.className = "lsp-result-where";
+      where.textContent = `${basename(path)}:${loc.range.start.line + 1}:${loc.range.start.character + 1}`;
+      const snippet = document.createElement("code");
+      snippet.className = "lsp-result-snippet";
+      snippet.textContent = text || "(sin texto)";
+      row.append(where, snippet);
+      row.onclick = async () => { close(); await this.lsp.navigate(loc); this.view.focus(); };
+      list.appendChild(row);
+    }
+  }
+
+  private goToLspPosition(lineZero: number, character: number): void {
+    const lineNum = Math.min(this.view.state.doc.lines, Math.max(1, lineZero + 1));
+    const line = this.view.state.doc.line(lineNum);
+    const pos = Math.min(line.to, line.from + Math.max(0, character));
+    this.view.dispatch({ selection: { anchor: pos }, scrollIntoView: true });
+    this.view.focus();
+  }
+
+  // -------------------------
+  // Símbolos: outline y búsqueda
+  // -------------------------
+
+  private scheduleOutlineRefresh(): void {
+    if (this.outlineTimer) window.clearTimeout(this.outlineTimer);
+    this.outlineTimer = window.setTimeout(() => {
+      this.outlineTimer = null;
+      void this.refreshOutline();
+    }, 600);
+  }
+
+  private async refreshOutline(): Promise<void> {
+    const symbols = await this.lsp.documentSymbols();
+    renderOutline(this.outlineEl, symbols, (target) => void this.navigateSymbolTarget(target));
+  }
+
+  private async navigateSymbolTarget(target: SymbolTarget): Promise<void> {
+    if (!target.uri) {
+      this.goToLspPosition(target.line, target.character);
+      return;
+    }
+    await this.navigateToUri(target.uri, target.line, target.character);
+  }
+
+  private highlightSymbolSearch(): void {
+    this.symbolSearchRows.forEach((row, i) => row.classList.toggle("is-active", i === this.symbolSearchIndex));
+  }
+
+  private moveSymbolSearch(delta: number): void {
+    if (this.symbolSearchRows.length === 0) return;
+    const total = this.symbolSearchRows.length;
+    this.symbolSearchIndex = this.symbolSearchIndex < 0 ? 0 : (this.symbolSearchIndex + delta + total) % total;
+    this.highlightSymbolSearch();
+    this.symbolSearchRows[this.symbolSearchIndex]?.scrollIntoView({ block: "nearest" });
+  }
+
+  private openSymbolSearch(prefill = ""): void {
+    const overlay = this.mustGet<HTMLElement>("#symbol-search-overlay");
+    const input = this.mustGet<HTMLInputElement>("#symbol-search-input");
+    const hint = this.mustGet<HTMLElement>("#symbol-search-hint");
+    const resultsHost = this.mustGet<HTMLElement>("#symbol-search-results");
+    input.value = prefill;
+    hint.classList.remove("error");
+    this.symbolSearchIndex = -1;
+    overlay.classList.remove("hidden");
+
+    let timer: number | null = null;
+    const close = () => {
+      overlay.classList.add("hidden");
+      if (timer) window.clearTimeout(timer);
+      input.removeEventListener("input", onInput);
+      input.removeEventListener("keydown", onKey);
+      document.removeEventListener("mousedown", onBackdrop, true);
+    };
+    const setRows = (items: Array<{ name: string; kind: number; detail?: string; target: SymbolTarget }>, label: string) => {
+      hint.textContent = `${items.length} símbolo(s) · ${label}`;
+      this.symbolSearchTargets = items.map((item) => item.target);
+      this.symbolSearchRows = renderSymbolSearchResults(resultsHost, items, (target) => {
+        close();
+        void this.navigateSymbolTarget(target);
+        this.view.focus();
+      });
+      this.symbolSearchIndex = items.length > 0 ? 0 : -1;
+      this.highlightSymbolSearch();
+    };
+    const update = async () => {
+      const query = input.value.trim();
+      if (!query) {
+        const symbols = await this.lsp.documentSymbols();
+        const uri = this.lsp.getUri() ?? "";
+        setRows(symbols.map((s) => ({
+          name: s.name,
+          kind: s.kind,
+          detail: s.detail,
+          target: { uri, line: s.selectionRange.start.line, character: s.selectionRange.start.character },
+        })), "documento actual");
+        return;
+      }
+      const symbols = await this.lsp.workspaceSymbols(query);
+      setRows(symbols.map((s) => ({
+        name: s.name,
+        kind: s.kind,
+        detail: s.containerName,
+        target: { uri: s.uri, line: s.range.start.line, character: s.range.start.character },
+      })), "workspace");
+    };
+    const onInput = () => {
+      if (timer) window.clearTimeout(timer);
+      timer = window.setTimeout(() => void update(), 180);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") { e.preventDefault(); close(); this.view.focus(); }
+      else if (e.key === "ArrowDown") { e.preventDefault(); this.moveSymbolSearch(1); }
+      else if (e.key === "ArrowUp") { e.preventDefault(); this.moveSymbolSearch(-1); }
+      else if (e.key === "Enter") {
+        e.preventDefault();
+        const target = this.symbolSearchTargets[this.symbolSearchIndex];
+        if (target) { close(); void this.navigateSymbolTarget(target); this.view.focus(); }
+      }
+    };
+    const onBackdrop = (e: MouseEvent) => { if (e.target === overlay) close(); };
+    input.addEventListener("input", onInput);
+    input.addEventListener("keydown", onKey);
+    document.addEventListener("mousedown", onBackdrop, true);
+    this.mustGet<HTMLButtonElement>("#btn-symbol-search-close").onclick = close;
+    this.mustGet<HTMLButtonElement>("#btn-symbol-search-done").onclick = () => { close(); this.view.focus(); };
+
+    input.focus();
+    input.select();
+    void update();
+  }
+
+  // -------------------------
+  // Configuración por proyecto (JSON/TOML) y CMake
+  // -------------------------
+
+  /** Asistente para crear una carpeta de proyecto completa cuando no existe. */
+  private openNewProjectDialog(): void {
+    const overlay = this.mustGet<HTMLElement>("#new-project-overlay");
+    const nameInput = this.mustGet<HTMLInputElement>("#new-project-name");
+    const parentInput = this.mustGet<HTMLInputElement>("#new-project-parent");
+    const hint = this.mustGet<HTMLElement>("#new-project-hint");
+    parentInput.value = this.workspaceRoot ?? "";
+    nameInput.value = this.workspaceRoot ? basename(this.workspaceRoot) : "mi-proyecto";
+    hint.classList.remove("error");
+    hint.textContent = "Se creará una nueva carpeta dentro de la ubicación elegida.";
+    overlay.classList.remove("hidden");
+
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") { e.preventDefault(); close(); this.view.focus(); }
+    };
+    const close = () => {
+      overlay.classList.add("hidden");
+      document.removeEventListener("keydown", onKey, true);
+    };
+    const create = async () => {
+      const name = nameInput.value.trim();
+      const parent = parentInput.value.trim();
+      if (!name || name === "." || name === ".." || name.includes("/") || name.includes("\\")) {
+        hint.textContent = "Escribe un nombre de proyecto válido (sin separadores de ruta)";
+        hint.classList.add("error");
+        nameInput.focus();
+        return;
+      }
+      if (!parent) {
+        hint.textContent = "Elige la carpeta donde se creará el proyecto";
+        hint.classList.add("error");
+        return;
+      }
+      const kind = this.mustGet<HTMLSelectElement>("#new-project-kind").value as ProjectTargetKind;
+      const settings: ProjectSettings = {
+        ...DEFAULT_PROJECT_SETTINGS,
+        name,
+        compiler: this.mustGet<HTMLInputElement>("#new-project-compiler").value.trim() || "g++",
+        standard: this.mustGet<HTMLSelectElement>("#new-project-standard").value,
+        targets: [{ ...DEFAULT_PROJECT_SETTINGS.targets[0]!, name, kind }],
+      };
+      const format = this.mustGet<HTMLSelectElement>("#new-project-format").value as ConfigFormat;
+      const extras: string[] = [];
+      if (this.mustGet<HTMLInputElement>("#new-project-clangd").checked) extras.push("clangd");
+      if (this.mustGet<HTMLInputElement>("#new-project-format-file").checked) extras.push("clang-format");
+      if (this.mustGet<HTMLInputElement>("#new-project-gitignore").checked) extras.push("gitignore");
+      try {
+        const path = await newProject(parent, name, settings, format, extras);
+        close();
+        await this.openWorkspace(path);
+        this.projectConfiguration = await loadProjectSettings(path);
+        this.syncTaskInputsFromSettings();
+        this.setStatus(`Proyecto creado: ${path}`);
+        this.view.focus();
+      } catch (err) {
+        hint.textContent = String(err);
+        hint.classList.add("error");
+      }
+    };
+
+    document.addEventListener("keydown", onKey, true);
+    this.mustGet<HTMLButtonElement>("#btn-new-project-close").onclick = close;
+    this.mustGet<HTMLButtonElement>("#btn-new-project-cancel").onclick = close;
+    this.mustGet<HTMLButtonElement>("#btn-new-project-pick").onclick = async () => {
+      const folder = await pickFolder();
+      if (folder) parentInput.value = folder;
+    };
+    this.mustGet<HTMLButtonElement>("#btn-new-project-create").onclick = () => void create();
+    nameInput.focus();
+    nameInput.select();
+  }
+
+  /** Regenera CMakeLists.txt desde la configuración actual del panel. */
+  private async reconfigureProjectCmake(): Promise<void> {
+    if (!this.workspaceRoot) { this.setStatus("Abre una carpeta para reconfigurar CMake"); return; }
+    const root = this.workspaceRoot;
+    const settings = this.projectConfiguration ?? { ...DEFAULT_PROJECT_SETTINGS, name: basename(root) };
+    const format = (this.mustGet<HTMLSelectElement>("#project-format").value || "json") as ConfigFormat;
+    try {
+      await reconfigureCmake(root, settings, format);
+      void this.refreshProjectConfig();
+      void this.renderFileTree();
+      this.setStatus("CMakeLists.txt reconfigurado (copia de seguridad en CMakeLists.txt.bak)");
+    } catch (err) {
+      this.setStatus(`No se pudo reconfigurar CMake: ${String(err)}`);
+    }
+  }
+
+  private openProjectConfigDialog(): void {
+    if (!this.workspaceRoot) { this.setStatus("Abre una carpeta para configurar el proyecto"); return; }
+    const root = this.workspaceRoot;
+    const defaultName = basename(root);
+    const settings: ProjectSettings = this.projectConfiguration ?? {
+      ...DEFAULT_PROJECT_SETTINGS,
+      name: defaultName,
+      targets: [{ ...DEFAULT_PROJECT_SETTINGS.targets[0]!, name: defaultName }],
+    };
+
+    const set = (selector: string, value: string): void => {
+      this.mustGet<HTMLInputElement | HTMLSelectElement>(selector).value = value;
+    };
+    const targetsContainer = this.mustGet<HTMLElement>("#project-targets");
+    const addTargetRow = (name: string, sources: string[], kind: ProjectTargetKind): void => {
+      const row = document.createElement("div");
+      row.className = "target-row";
+      const nameInput = document.createElement("input");
+      nameInput.className = "settings-input target-name";
+      nameInput.value = name;
+      nameInput.placeholder = "nombre del objetivo";
+      const sourcesInput = document.createElement("input");
+      sourcesInput.className = "settings-input target-sources";
+      sourcesInput.value = formatList(sources);
+      sourcesInput.placeholder = "*.cpp, src/main.cpp";
+      const kindSelect = document.createElement("select");
+      kindSelect.className = "settings-select target-kind";
+      kindSelect.innerHTML = '<option value="executable">Ejecutable</option><option value="library">Librería</option>';
+      kindSelect.value = kind;
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.className = "icon-btn";
+      remove.textContent = "×";
+      remove.title = "Eliminar objetivo";
+      remove.onclick = () => row.remove();
+      row.append(nameInput, sourcesInput, kindSelect, remove);
+      targetsContainer.appendChild(row);
+    };
+    const collectTargets = () => Array.from(targetsContainer.querySelectorAll<HTMLElement>(".target-row")).map((row) => ({
+      name: row.querySelector<HTMLInputElement>(".target-name")!.value.trim() || settings.name,
+      sources: splitList(row.querySelector<HTMLInputElement>(".target-sources")!.value),
+      kind: row.querySelector<HTMLSelectElement>(".target-kind")!.value as ProjectTargetKind,
+      output: "",
+    }));
+    targetsContainer.textContent = "";
+    for (const target of settings.targets.length > 0 ? settings.targets : DEFAULT_PROJECT_SETTINGS.targets) {
+      addTargetRow(target.name, target.sources, target.kind);
+    }
+    set("#project-name", settings.name);
+    set("#project-compiler", settings.compiler);
+    set("#project-standard", settings.standard);
+    set("#project-build-type", settings.build_type);
+    set("#project-format", "json");
+    set("#project-source-dir", settings.source_dir);
+    set("#project-build-dir", settings.build_dir);
+    set("#project-binary-dir", settings.binary_dir);
+    set("#project-includes", formatList(settings.include_dirs));
+    set("#project-flags", formatList(settings.flags));
+    set("#project-run-args", "");
+    set("#task-configure-command", settings.tasks.configure.command);
+    set("#task-build-command", settings.tasks.build.command);
+    set("#task-run-command", settings.tasks.run.command);
+    set("#task-test-command", settings.tasks.test.command);
+    this.mustGet<HTMLInputElement>("#project-export-cc").checked = settings.export_compile_commands;
+    this.mustGet<HTMLInputElement>("#project-extra-clangd").checked = true;
+    this.mustGet<HTMLInputElement>("#project-extra-format").checked = true;
+    this.mustGet<HTMLInputElement>("#project-extra-gitignore").checked = true;
+
+    const hint = this.mustGet<HTMLElement>("#project-config-hint");
+    hint.classList.remove("error");
+    hint.textContent = `${root} · se guardará como .cpp-ide.json o .cpp-ide.toml`;
+
+    const overlay = this.mustGet<HTMLElement>("#project-config-overlay");
+    overlay.classList.remove("hidden");
+
+    const collect = (): ProjectSettings => {
+      const get = (selector: string): string => this.mustGet<HTMLInputElement | HTMLSelectElement>(selector).value.trim();
+      const name = get("#project-name") || defaultName;
+      return {
+        name,
+        compiler: get("#project-compiler") || "g++",
+        standard: get("#project-standard") || "c++17",
+        build_type: get("#project-build-type") || "Debug",
+        flags: splitList(get("#project-flags")),
+        include_dirs: splitList(get("#project-includes")),
+        source_dir: get("#project-source-dir") || "src",
+        build_dir: get("#project-build-dir") || "build",
+        binary_dir: get("#project-binary-dir") || "bin",
+        targets: collectTargets(),
+        export_compile_commands: this.mustGet<HTMLInputElement>("#project-export-cc").checked,
+        use_cmake: settings.use_cmake,
+        tasks: {
+          configure: { command: get("#task-configure-command") },
+          build: { command: get("#task-build-command") },
+          run: { command: get("#task-run-command") },
+          test: { command: get("#task-test-command") },
+        },
+      };
+    };
+
+    const close = () => {
+      overlay.classList.add("hidden");
+      document.removeEventListener("keydown", onKey, true);
+    };
+    const save = async (createCmake: boolean) => {
+      const config = collect();
+      const format = this.mustGet<HTMLSelectElement>("#project-format").value as ConfigFormat;
+      try {
+        if (createCmake) {
+          const extras: string[] = [];
+          if (this.mustGet<HTMLInputElement>("#project-extra-clangd").checked) extras.push("clangd");
+          if (this.mustGet<HTMLInputElement>("#project-extra-format").checked) extras.push("clang-format");
+          if (this.mustGet<HTMLInputElement>("#project-extra-gitignore").checked) extras.push("gitignore");
+          config.use_cmake = true;
+          await createCmakeProject(root, config, format, extras);
+        } else {
+          await saveProjectSettings(root, config, format);
+        }
+        this.projectConfiguration = { ...config, use_cmake: createCmake || config.use_cmake };
+        this.syncTaskInputsFromSettings();
+        close();
+        void this.refreshProjectConfig();
+        void this.renderFileTree();
+        this.setStatus(createCmake
+          ? `CMakeLists.txt creado para '${config.name}' · ${format === "toml" ? ".cpp-ide.toml" : ".cpp-ide.json"} guardado`
+          : `Configuración guardada (${format === "toml" ? ".cpp-ide.toml" : ".cpp-ide.json"})`);
+      } catch (err) {
+        hint.textContent = String(err);
+        hint.classList.add("error");
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") { e.preventDefault(); close(); this.view.focus(); }
+    };
+    document.addEventListener("keydown", onKey, true);
+    this.mustGet<HTMLButtonElement>("#btn-project-config-close").onclick = close;
+    this.mustGet<HTMLButtonElement>("#btn-project-config-cancel").onclick = close;
+    this.mustGet<HTMLButtonElement>("#btn-add-target").onclick = () => {
+      addTargetRow(`target${targetsContainer.children.length + 1}`, ["*.cpp"], "executable");
+    };
+    this.mustGet<HTMLButtonElement>("#btn-project-save-only").onclick = () => void save(false);
+    this.mustGet<HTMLButtonElement>("#btn-project-reconfigure").onclick = () => void (async () => {
+      const config = collect();
+      config.use_cmake = true;
+      const format = this.mustGet<HTMLSelectElement>("#project-format").value as ConfigFormat;
+      try {
+        await reconfigureCmake(root, config, format);
+        this.projectConfiguration = config;
+        close();
+        void this.refreshProjectConfig();
+        void this.renderFileTree();
+        this.setStatus("CMakeLists.txt reconfigurado (copia en CMakeLists.txt.bak)");
+      } catch (err) {
+        hint.textContent = String(err);
+        hint.classList.add("error");
+      }
+    })();
+    this.mustGet<HTMLButtonElement>("#btn-project-create-cmake").onclick = () => void save(true);
+    this.mustGet<HTMLInputElement>("#project-name").focus();
+  }
+
+  private async openBuildPanel(action?: TaskId | "clean"): Promise<void> {
+    if (!this.workspaceRoot) { this.setStatus("Abre una carpeta configurada para compilar"); return; }
+    const root = this.workspaceRoot;
+    const overlay = this.mustGet<HTMLElement>("#build-overlay");
+    const output = this.mustGet<HTMLElement>("#build-output");
+    const status = this.mustGet<HTMLElement>("#build-status");
+    overlay.classList.remove("hidden");
+    this.syncTaskInputsFromSettings();
+
+    if (!this.taskUnlisten) {
+      this.taskUnlisten = await onTaskOutput((event) => this.onTaskOutputEvent(event));
+    }
+
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") { e.preventDefault(); close(); this.view.focus(); }
+    };
+    const close = () => {
+      overlay.classList.add("hidden");
+      document.removeEventListener("keydown", onKey, true);
+    };
+    const execute = async (task: TaskId) => {
+      const label = this.taskLabel(task);
+      this.currentTask = task;
+      status.classList.remove("is-error", "is-match");
+      status.textContent = `${label} en curso…`;
+      output.textContent = "";
+      const args = task === "run" ? splitList(this.mustGet<HTMLInputElement>("#project-run-args").value) : [];
+      const result = await runTask(root, task, args);
+      this.currentTask = null;
+      if (!output.textContent?.trim()) output.textContent = result.output || (result.ok ? "OK" : "Error");
+      status.textContent = `${label}: ${result.ok ? "correcto" : "falló"} · ${result.command}`;
+      status.classList.add(result.ok ? "is-match" : "is-error");
+      this.setStatus(`${label}: ${result.ok ? "correcto" : "falló"}`);
+      if (task === "configure" || task === "build") void this.refreshProjectConfig();
+    };
+
+    document.addEventListener("keydown", onKey, true);
+    this.mustGet<HTMLButtonElement>("#btn-build-close").onclick = close;
+    this.mustGet<HTMLButtonElement>("#btn-build-done").onclick = () => { close(); this.view.focus(); };
+    this.mustGet<HTMLButtonElement>("#btn-build-configure").onclick = () => void execute("configure");
+    this.mustGet<HTMLButtonElement>("#btn-build-compile").onclick = () => void execute("build");
+    this.mustGet<HTMLButtonElement>("#btn-build-run").onclick = () => void execute("run");
+    this.mustGet<HTMLButtonElement>("#btn-build-test").onclick = () => void execute("test");
+    this.mustGet<HTMLButtonElement>("#btn-build-clean").onclick = () => void this.cleanWorkspace();
+
+    const initial: TaskId | null = action === "clean" ? null : (action ?? null);
+    if (action === "clean") void this.cleanWorkspace();
+    else if (initial) void execute(initial);
+  }
+
+  private taskLabel(task: TaskId): string {
+    switch (task) {
+      case "configure": return "Configuración";
+      case "build": return "Compilación";
+      case "run": return "Ejecución";
+      case "test": return "Tests";
+    }
+  }
+
+  private onTaskOutputEvent(event: TaskOutputEvent): void {
+    if (!this.currentTask || event.task !== this.currentTask) return;
+    const output = this.mustGet<HTMLElement>("#build-output");
+    const prefix = event.stream === "stderr" ? "[err] " : "";
+    const line = prefix + event.line;
+    output.textContent = output.textContent ? `${output.textContent}\n${line}` : line;
+    output.scrollTop = output.scrollHeight;
+  }
+
+  private syncTaskInputsFromSettings(): void {
+    const s = this.projectConfiguration ?? DEFAULT_PROJECT_SETTINGS;
+    const set = (id: string, value: string) => {
+      const el = document.querySelector<HTMLInputElement>(id);
+      if (el && document.activeElement !== el) el.value = value;
+    };
+    set("#task-configure-command", s.tasks?.configure.command ?? "");
+    set("#task-build-command", s.tasks?.build.command ?? "");
+    set("#task-run-command", s.tasks?.run.command ?? "");
+    set("#task-test-command", s.tasks?.test.command ?? "");
+  }
+
+  private async cleanWorkspace(): Promise<void> {
+    if (!this.workspaceRoot) { this.setStatus("Abre una carpeta para limpiar"); return; }
+    const root = this.workspaceRoot;
+    const overlay = this.mustGet<HTMLElement>("#build-overlay");
+    const output = this.mustGet<HTMLElement>("#build-output");
+    const status = this.mustGet<HTMLElement>("#build-status");
+    overlay.classList.remove("hidden");
+    status.classList.remove("is-error", "is-match");
+    status.textContent = "Limpieza en curso…";
+    output.textContent = "";
+    const result = await cleanProject(root);
+    output.textContent = result.output || (result.ok ? "OK" : "Error");
+    status.textContent = `Limpieza: ${result.ok ? "correcto" : "falló"} · ${result.command}`;
+    status.classList.add(result.ok ? "is-match" : "is-error");
+    this.setStatus(`Limpieza: ${result.ok ? "correcto" : "falló"}`);
+    void this.refreshProjectConfig();
+  }
+
+  // -------------------------
+  // Code actions / quick fixes (LSP)
+  // -------------------------
+
+  private async openCodeActions(): Promise<void> {
+    const active = this.getActiveFile();
+    if (!active) { this.setStatus("Abre un archivo para ver acciones rápidas"); return; }
+    if (!this.lsp.isReady()) { this.setStatus("clangd no está activo; no hay acciones rápidas"); return; }
+
+    await this.lsp.flushChanges();
+    const head = this.view.state.selection.main.head;
+    const line = this.view.state.doc.lineAt(head);
+    const pos = { line: line.number - 1, character: head - line.from };
+    const actions = (await this.lsp.codeActions(pos)).filter(
+      (action) => action.edits.length > 0 || !!action.command,
+    );
+
+    if (actions.length === 0) {
+      this.setStatus("No hay acciones rápidas en esta posición (clangd/clang-tidy)");
+      return;
+    }
+
+    const overlay = this.mustGet<HTMLElement>("#code-actions-overlay");
+    const count = this.mustGet<HTMLElement>("#code-actions-count");
+    const list = this.mustGet<HTMLElement>("#code-actions-list");
+    count.textContent = `${actions.length} acción(es) disponible(s)`;
+    list.textContent = "";
+
+    const close = () => {
+      overlay.classList.add("hidden");
+      document.removeEventListener("keydown", onKey, true);
+      document.removeEventListener("mousedown", onBackdrop, true);
+    };
+    const apply = async (action: LspCodeAction) => {
+      let touched = 0;
+      if (action.edits.length > 0) touched = await this.applyRenameEdits(action.edits);
+      if (action.command) {
+        const ok = await this.lsp.executeCommand(action.command, action.arguments);
+        if (!ok && touched === 0) {
+          this.setStatus(`No se pudo ejecutar '${action.command}'`);
+          close();
+          return;
+        }
+      }
+      close();
+      void this.refreshOutline();
+      this.renderTabs();
+      this.syncDirty();
+      this.scheduleInlayHints(150);
+      this.setStatus(`Acción aplicada: ${action.title}${touched > 0 ? ` (${touched} archivo(s))` : ""}`);
+      this.view.focus();
+    };
+
+    actions.forEach((action, index) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "code-action-item";
+      const badge = document.createElement("span");
+      badge.className = "code-action-badge";
+      badge.textContent = String(index + 1);
+      const info = document.createElement("span");
+      info.className = "code-action-info";
+      const title = document.createElement("strong");
+      title.textContent = action.title;
+      info.appendChild(title);
+      if (action.kind) {
+        const kind = document.createElement("small");
+        kind.textContent = `${action.kind}${action.is_preferred ? " · preferida" : ""}`;
+        info.appendChild(kind);
+      }
+      button.append(badge, info);
+      button.onclick = () => void apply(action);
+      list.appendChild(button);
+    });
+
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") { e.preventDefault(); close(); this.view.focus(); return; }
+      const index = Number(e.key) - 1;
+      if (Number.isInteger(index) && index >= 0 && index < actions.length) {
+        e.preventDefault();
+        void apply(actions[index]!);
+      }
+    };
+    const onBackdrop = (e: MouseEvent) => { if (e.target === overlay) close(); };
+    document.addEventListener("keydown", onKey, true);
+    document.addEventListener("mousedown", onBackdrop, true);
+    this.mustGet<HTMLButtonElement>("#btn-code-actions-close").onclick = close;
+    this.mustGet<HTMLButtonElement>("#btn-code-actions-done").onclick = () => { close(); this.view.focus(); };
+    overlay.classList.remove("hidden");
+  }
+
+  // -------------------------
+  // Rename de símbolos (LSP)
+  // -------------------------
+
+  private offsetAt(content: string, lineZero: number, character: number): number {
+    const lines = content.split("\n");
+    let offset = 0;
+    for (let i = 0; i < lineZero && i < lines.length; i++) offset += lines[i]!.length + 1;
+    return Math.min(content.length, offset + Math.max(0, character));
+  }
+
+  private async applyRenameEdits(edits: LspRenameEdit[]): Promise<number> {
+    const byPath = new Map<string, LspRenameEdit[]>();
+    for (const edit of edits) {
+      const path = pathFromUri(edit.uri);
+      if (!path) continue;
+      const list = byPath.get(path) ?? [];
+      list.push(edit);
+      byPath.set(path, list);
+    }
+
+    let touched = 0;
+    for (const [path, list] of byPath) {
+      try {
+        const open = this.openFiles.find((file) => file.path === path) ?? null;
+        const content = open ? open.content : await readFile(path);
+        const replacements = list
+          .map((edit) => {
+            const start = this.offsetAt(content, edit.range.start.line, edit.range.start.character);
+            const end = this.offsetAt(content, edit.range.end.line, edit.range.end.character);
+            return { from: Math.min(start, end), to: Math.max(start, end), insert: edit.new_text };
+          })
+          .filter((r) => r.to >= r.from)
+          .sort((a, b) => b.from - a.from || b.to - a.to);
+
+        let updated = content;
+        for (const r of replacements) updated = updated.slice(0, r.from) + r.insert + updated.slice(r.to);
+
+        await writeFile(path, updated);
+        if (open) {
+          open.content = updated;
+          open.savedContent = updated;
+        }
+        if (this.activePath === path) {
+          this.view.dispatch({ changes: [...replacements].sort((a, b) => a.from - b.from) });
+        }
+        touched++;
+      } catch (err) {
+        this.setStatus(`No se pudieron aplicar cambios en ${basename(path)}: ${String(err)}`);
+      }
+    }
+    return touched;
+  }
+
+  private async openSymbolRenameDialog(): Promise<void> {
+    const active = this.getActiveFile();
+    if (!active) { this.setStatus("Abre un archivo para renombrar un símbolo"); return; }
+    if (!this.lsp.isReady()) { this.setStatus("clangd no está activo; no se puede renombrar símbolos"); return; }
+
+    await this.lsp.flushChanges();
+    const head = this.view.state.selection.main.head;
+    const line = this.view.state.doc.lineAt(head);
+    const pos = { line: line.number - 1, character: head - line.from };
+    const prepared = await this.lsp.prepareRename(pos);
+    const word = this.view.state.wordAt(head);
+    const fallback = word ? this.view.state.sliceDoc(word.from, word.to) : "";
+    const initial = prepared?.placeholder || fallback;
+    if (!initial) { this.setStatus("No se puede renombrar el símbolo en esta posición"); return; }
+
+    const overlay = this.mustGet<HTMLElement>("#symbol-rename-overlay");
+    const input = this.mustGet<HTMLInputElement>("#symbol-rename-input");
+    const hint = this.mustGet<HTMLElement>("#symbol-rename-hint");
+    hint.classList.remove("error");
+    hint.textContent = `${active.name} · se actualizarán las referencias del proyecto`;
+    input.value = initial;
+    overlay.classList.remove("hidden");
+    input.focus();
+    input.select();
+
+    const close = () => {
+      overlay.classList.add("hidden");
+      document.removeEventListener("keydown", onKey, true);
+      document.removeEventListener("mousedown", onBackdrop, true);
+    };
+    const submit = async () => {
+      const name = input.value.trim();
+      if (!name) { hint.textContent = "Escribe el nuevo nombre"; hint.classList.add("error"); input.focus(); return; }
+      if (name === initial) { close(); this.view.focus(); return; }
+      const edits = await this.lsp.renameSymbol(name, pos);
+      if (edits.length === 0) {
+        hint.textContent = "clangd no devolvió cambios para este símbolo";
+        hint.classList.add("error");
+        input.focus();
+        return;
+      }
+      const touched = await this.applyRenameEdits(edits);
+      close();
+      void this.refreshOutline();
+      this.renderTabs();
+      this.syncDirty();
+      this.setStatus(`Símbolo renombrado a '${name}' en ${touched} archivo(s)`);
+      this.view.focus();
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") { e.preventDefault(); close(); this.view.focus(); }
+      else if (e.key === "Enter") { e.preventDefault(); void submit(); }
+    };
+    const onBackdrop = (e: MouseEvent) => { if (e.target === overlay) close(); };
+    document.addEventListener("keydown", onKey, true);
+    document.addEventListener("mousedown", onBackdrop, true);
+    this.mustGet<HTMLButtonElement>("#btn-symbol-rename-close").onclick = close;
+    this.mustGet<HTMLButtonElement>("#btn-symbol-rename-cancel").onclick = close;
+    this.mustGet<HTMLButtonElement>("#btn-symbol-rename-confirm").onclick = () => void submit();
+  }
+
+  private setStatus(message: string): void { this.statusMessageEl.textContent = message; }
+
+  private updateStatus(): void {
+    const state = this.view.state; const main = state.selection.main; const line = state.doc.lineAt(main.head);
+    this.cursorPosEl.textContent = `Ln ${line.number}, Col ${main.head - line.from + 1}`;
+    this.renderCommandsStatus();
+  }
+
+  private syncDirty(): void {
+    const active = this.getActiveFile();
+    const dirty = !!active && active.content !== active.savedContent;
+    this.dirtyDotEl.classList.toggle("visible", dirty);
+    this.dirtyDotEl.title = dirty ? "Cambios sin guardar" : "Sin cambios";
+    this.renderTabs();
+  }
+
+  // -------------------------
+  // Find / Replace
+  // -------------------------
+  private openFindBar(showReplace: boolean): void {
+    this.findBar.classList.remove("hidden");
+    if (showReplace) this.replaceRow.classList.remove("hidden");
+    const main = this.view.state.selection.main;
+    if (main.from !== main.to) {
+      const selected = this.view.state.sliceDoc(main.from, main.to);
+      if (selected.length <= 120 && !selected.includes("\n")) this.findInput.value = selected;
+    }
+    this.refreshFindMatches({ preserveActive: false, reveal: false });
+    this.findInput.focus(); this.findInput.select();
+    this.setStatus(showReplace ? "Buscar y reemplazar" : "Buscar en archivo");
+  }
+  private closeFindBar(): void { this.findBar.classList.add("hidden"); this.replaceRow.classList.add("hidden"); this.setStatus("Búsqueda cerrada"); this.view.focus(); }
+  private toggleReplaceRow(): void { this.replaceRow.classList.toggle("hidden"); const visible = !this.replaceRow.classList.contains("hidden"); if (visible) { this.replaceInput.focus(); this.replaceInput.select(); } else { this.findInput.focus(); } }
+  private toggleFindOption(btn: HTMLButtonElement, label: string): void { const active = btn.classList.toggle("active"); btn.setAttribute("aria-pressed", active ? "true" : "false"); this.refreshFindMatches({ preserveActive: false, reveal: false }); this.setStatus(`${label}: ${active ? "activado" : "desactivado"}`); this.findInput.focus(); }
+  private escapeRegExp(text: string): string { return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"); }
+  private getFindFlags(): string { return this.optCaseBtn.classList.contains("active") ? "g" : "gi"; }
+  private buildFindRegex(): RegExp | null {
+    const query = this.findInput.value; if (!query) return null;
+    const useRegex = this.optRegexBtn.classList.contains("active"); const wholeWord = this.optWordBtn.classList.contains("active");
+    let source = useRegex ? query : this.escapeRegExp(query);
+    if (wholeWord) source = `\\b(?:${source})\\b`;
+    try { return new RegExp(source, this.getFindFlags()); } catch { return null; }
+  }
+  private computeFindMatches(regex: RegExp): FindMatch[] {
+    const text = this.view.state.doc.toString(); const matches: FindMatch[] = []; regex.lastIndex = 0; let guard = 0;
+    while (guard < 50000) { guard++; const m = regex.exec(text); if (!m) break; const start = m.index; const end = m.index + m[0].length; if (end <= start) { regex.lastIndex = m.index + 1; continue; } matches.push({ start, end }); if (regex.lastIndex === m.index) regex.lastIndex = end; }
+    return matches;
+  }
+  private refreshFindMatches(opts: { preserveActive?: boolean; reveal?: boolean }): void {
+    const query = this.findInput.value; this.findCountEl.classList.remove("no-match", "error");
+    if (!query) { this.findMatches = []; this.activeMatchIndex = -1; this.findCountEl.textContent = "0 resultados"; this.findHintEl.textContent = "Escribe para buscar en el archivo actual"; return; }
+    const regex = this.buildFindRegex();
+    if (!regex) { this.findMatches = []; this.activeMatchIndex = -1; this.findCountEl.textContent = "Regex inválida"; this.findCountEl.classList.add("error"); this.findHintEl.textContent = "Revisa la expresión regular"; return; }
+    const prevActive = this.activeMatchIndex; const caret = this.view.state.selection.main.head; this.findMatches = this.computeFindMatches(regex);
+    if (this.findMatches.length === 0) { this.activeMatchIndex = -1; this.findCountEl.textContent = "Sin coincidencias"; this.findCountEl.classList.add("no-match"); this.findHintEl.textContent = "Prueba con otra búsqueda u opciones"; return; }
+    if (opts.preserveActive && prevActive >= 0 && prevActive < this.findMatches.length) this.activeMatchIndex = prevActive;
+    else { let idx = this.findMatches.findIndex((m) => m.start >= caret); if (idx === -1) idx = 0; const main = this.view.state.selection.main; const exact = this.findMatches.findIndex((m) => m.start === main.from && m.end === main.to); if (exact !== -1) idx = exact; this.activeMatchIndex = idx; }
+    this.updateFindCountLabel(); if (opts.reveal) this.selectActiveMatch(false);
+  }
+  private updateFindCountLabel(): void { const total = this.findMatches.length; if (total === 0) { this.findCountEl.textContent = "Sin coincidencias"; return; } const current = this.activeMatchIndex >= 0 ? this.activeMatchIndex + 1 : 1; this.findCountEl.textContent = `${current} de ${total}`; }
+  private selectActiveMatch(focusEditor: boolean): void { const match = this.findMatches[this.activeMatchIndex]; if (!match) return; this.view.dispatch({ selection: { anchor: match.start, head: match.end }, scrollIntoView: true }); if (focusEditor) this.view.focus(); else this.findInput.focus(); this.updateStatus(); this.updateFindCountLabel(); }
+  private findNext(direction: 1 | -1): void {
+    const query = this.findInput.value; if (!query) { this.openFindBar(false); return; }
+    this.refreshFindMatches({ preserveActive: false, reveal: false });
+    if (this.findMatches.length === 0) { this.setStatus("Sin coincidencias"); return; }
+    const total = this.findMatches.length; if (this.activeMatchIndex === -1) this.activeMatchIndex = 0; else this.activeMatchIndex = (this.activeMatchIndex + direction + total) % total;
+    this.selectActiveMatch(false); this.setStatus(`Coincidencia ${this.activeMatchIndex + 1}/${total}`);
+  }
+  private getReplacementText(matchText: string, regex: RegExp): string { const replacement = this.replaceInput.value; const useRegex = this.optRegexBtn.classList.contains("active"); if (!useRegex) return replacement; return matchText.replace(new RegExp(regex.source, this.getFindFlags()), replacement); }
+  private replaceCurrentMatch(): void {
+    const query = this.findInput.value; if (!query) { this.setStatus("Escribe un texto para buscar"); this.findInput.focus(); return; }
+    this.refreshFindMatches({ preserveActive: false, reveal: false }); if (this.findMatches.length === 0) { this.setStatus("Sin coincidencias para reemplazar"); return; }
+    const main = this.view.state.selection.main; let idx = this.findMatches.findIndex((m) => m.start === main.from && m.end === main.to);
+    if (idx === -1) { this.findNext(1); const m2 = this.view.state.selection.main; idx = this.findMatches.findIndex((m) => m.start === m2.from && m.end === m2.to); if (idx === -1) return; }
+    const match = this.findMatches[idx]; if (!match) return; const regex = this.buildFindRegex(); if (!regex) { this.setStatus("Regex inválida"); return; }
+    const original = this.view.state.sliceDoc(match.start, match.end); const replacement = this.getReplacementText(original, regex); const newPos = match.start + replacement.length;
+    this.view.dispatch({ changes: { from: match.start, to: match.end, insert: replacement }, selection: { anchor: newPos }, scrollIntoView: true });
+    this.setStatus("Reemplazo aplicado"); this.refreshFindMatches({ preserveActive: false, reveal: false });
+    if (this.findMatches.length > 0) { const nextIdx = this.findMatches.findIndex((m) => m.start >= newPos); this.activeMatchIndex = nextIdx === -1 ? 0 : nextIdx; this.selectActiveMatch(false); }
+    else { this.findCountEl.textContent = "Sin coincidencias"; this.findCountEl.classList.add("no-match"); this.findInput.focus(); }
+  }
+  private replaceAllMatches(): void {
+    const query = this.findInput.value; if (!query) { this.setStatus("Escribe un texto para buscar"); this.findInput.focus(); return; }
+    const regex = this.buildFindRegex(); if (!regex) { this.setStatus("Regex inválida"); return; }
+    const text = this.view.state.doc.toString(); const useRegex = this.optRegexBtn.classList.contains("active"); const replacementRaw = this.replaceInput.value; regex.lastIndex = 0;
+    let count = 0; let result = ""; let lastIndex = 0; let guard = 0;
+    for (;;) { if (guard++ > 50000) break; const m = regex.exec(text); if (!m) break; const start = m.index; const end = m.index + m[0].length; const matchedText = m[0]; if (end <= start) { regex.lastIndex = m.index + 1; continue; } result += text.slice(lastIndex, start); let replacement = replacementRaw; if (useRegex) replacement = matchedText.replace(new RegExp(regex.source, this.getFindFlags()), replacementRaw); result += replacement; lastIndex = end; count++; if (regex.lastIndex === m.index) regex.lastIndex = end; }
+    if (count === 0) { this.refreshFindMatches({ preserveActive: false, reveal: false }); this.setStatus("Sin coincidencias para reemplazar"); return; }
+    result += text.slice(lastIndex); const caret = Math.min(this.view.state.selection.main.head, result.length);
+    this.view.dispatch({ changes: { from: 0, to: this.view.state.doc.length, insert: result }, selection: { anchor: caret }, scrollIntoView: true });
+    this.setStatus(`Reemplazadas ${count} coincidencia(s)`); this.refreshFindMatches({ preserveActive: false, reveal: false }); this.findInput.focus();
+  }
+}
+
+window.addEventListener("DOMContentLoaded", () => {
+  try {
+    new EditorApp();
+  } catch (err) {
+    console.error("Error inicializando el editor:", err);
+    const msg = document.querySelector<HTMLElement>("#status-message");
+    if (msg) msg.textContent = "Error al inicializar el editor";
+  }
+});

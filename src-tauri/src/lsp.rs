@@ -1,0 +1,986 @@
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
+use std::thread;
+use std::time::Duration;
+use tauri::{AppHandle, Emitter, State};
+
+#[derive(Clone, Serialize, Deserialize, Debug)]
+pub struct LspPosition {
+    pub line: u32,
+    pub character: u32,
+}
+
+#[derive(Clone, Serialize, Deserialize, Debug)]
+pub struct LspRange {
+    pub start: LspPosition,
+    pub end: LspPosition,
+}
+
+#[derive(Clone, Serialize, Deserialize, Debug)]
+pub struct LspDiagnostic {
+    pub range: LspRange,
+    pub severity: Option<u32>,
+    pub message: String,
+    pub source: Option<String>,
+}
+
+#[derive(Clone, Serialize, Debug)]
+pub struct DiagnosticPayload {
+    pub uri: String,
+    pub diagnostics: Vec<LspDiagnostic>,
+}
+
+#[derive(Clone, Serialize, Debug)]
+pub struct CompletionItemOut {
+    pub label: String,
+    pub kind: Option<u32>,
+    pub detail: Option<String>,
+    pub insert_text: Option<String>,
+    pub insert_text_format: Option<u32>,
+}
+
+#[derive(Clone, Serialize, Debug)]
+pub struct HoverOut {
+    pub contents: String,
+    pub range: Option<LspRange>,
+}
+
+#[derive(Clone, Serialize, Debug)]
+pub struct LocationOut {
+    pub uri: String,
+    pub range: LspRange,
+}
+
+#[derive(Clone, Serialize, Debug)]
+pub struct DocumentSymbolOut {
+    pub name: String,
+    pub kind: u32,
+    pub detail: Option<String>,
+    pub range: LspRange,
+    pub selection_range: LspRange,
+    pub children: Vec<DocumentSymbolOut>,
+}
+
+#[derive(Clone, Serialize, Debug)]
+pub struct WorkspaceSymbolOut {
+    pub name: String,
+    pub kind: u32,
+    pub container_name: Option<String>,
+    pub uri: String,
+    pub range: LspRange,
+}
+
+#[derive(Clone, Serialize, Debug)]
+pub struct PrepareRenameOut {
+    pub range: LspRange,
+    pub placeholder: String,
+}
+
+#[derive(Clone, Serialize, Debug)]
+pub struct RenameEditOut {
+    pub uri: String,
+    pub range: LspRange,
+    pub new_text: String,
+}
+
+#[derive(Clone, Serialize, Debug)]
+pub struct CodeActionOut {
+    pub title: String,
+    pub kind: Option<String>,
+    pub is_preferred: bool,
+    pub edits: Vec<RenameEditOut>,
+    pub command: Option<String>,
+    pub arguments: Option<Value>,
+}
+
+#[derive(Clone, Serialize, Debug)]
+pub struct InlayHintOut {
+    pub line: u32,
+    pub character: u32,
+    pub label: String,
+    pub kind: Option<u32>,
+    pub padding_left: bool,
+    pub padding_right: bool,
+}
+
+struct Pending {
+    tx: mpsc::Sender<Result<Value, String>>,
+}
+
+struct Inner {
+    stdin: Mutex<ChildStdin>,
+    child: Mutex<Child>,
+    next_id: AtomicI64,
+    pending: Mutex<HashMap<i64, Pending>>,
+    initialized: Mutex<bool>,
+    root_uri: Mutex<Option<String>>,
+    open_docs: Mutex<HashMap<String, i32>>, // uri -> version
+}
+
+pub struct LspState(pub Mutex<Option<Arc<Inner>>>);
+
+impl LspState {
+    pub fn new() -> Self {
+        Self(Mutex::new(None))
+    }
+}
+
+fn write_message(stdin: &mut ChildStdin, value: &Value) -> Result<(), String> {
+    let body = serde_json::to_vec(value).map_err(|e| e.to_string())?;
+    let header = format!("Content-Length: {}\r\n\r\n", body.len());
+    stdin
+        .write_all(header.as_bytes())
+        .and_then(|_| stdin.write_all(&body))
+        .and_then(|_| stdin.flush())
+        .map_err(|e| format!("error escribiendo a clangd: {e}"))
+}
+
+fn read_message(reader: &mut BufReader<ChildStdout>) -> Result<Option<Value>, String> {
+    let mut content_length: Option<usize> = None;
+    loop {
+        let mut line = String::new();
+        let bytes = reader.read_line(&mut line).map_err(|e| e.to_string())?;
+        if bytes == 0 {
+            return Ok(None);
+        }
+        let line_trim = line.trim_end_matches(['\r', '\n']);
+        if line_trim.is_empty() {
+            break;
+        }
+        if let Some((name, value)) = line_trim.split_once(':') {
+            if name.eq_ignore_ascii_case("Content-Length") {
+                content_length = value.trim().parse::<usize>().ok();
+            }
+        }
+        // ignore other headers (Content-Type, etc.)
+    }
+    let len = content_length.ok_or_else(|| "mensaje LSP sin Content-Length".to_string())?;
+    let mut buf = vec![0u8; len];
+    reader.read_exact(&mut buf).map_err(|e| e.to_string())?;
+    let val: Value = serde_json::from_slice(&buf).map_err(|e| format!("JSON LSP inválido: {e}"))?;
+    Ok(Some(val))
+}
+
+fn send_raw(inner: &Arc<Inner>, value: &Value) -> Result<(), String> {
+    let mut stdin = inner.stdin.lock().map_err(|_| "stdin lock poisoned".to_string())?;
+    write_message(&mut stdin, value)
+}
+
+fn send_request(inner: &Arc<Inner>, method: &str, params: Value) -> Result<mpsc::Receiver<Result<Value, String>>, String> {
+    let id = inner.next_id.fetch_add(1, Ordering::SeqCst);
+    let (tx, rx) = mpsc::channel();
+    inner.pending.lock().map_err(|_| "pending lock poisoned".to_string())?.insert(id, Pending { tx });
+    let msg = json!({"jsonrpc":"2.0","id": id, "method": method, "params": params});
+    if let Err(e) = send_raw(inner, &msg) {
+        inner.pending.lock().unwrap().remove(&id);
+        return Err(e);
+    }
+    Ok(rx)
+}
+
+fn send_notification(inner: &Arc<Inner>, method: &str, params: Value) -> Result<(), String> {
+    let msg = json!({"jsonrpc":"2.0","method": method, "params": params});
+    send_raw(inner, &msg)
+}
+
+fn wait_response(rx: mpsc::Receiver<Result<Value, String>>, timeout_ms: u64) -> Result<Value, String> {
+    match rx.recv_timeout(Duration::from_millis(timeout_ms)) {
+        Ok(r) => r,
+        Err(mpsc::RecvTimeoutError::Timeout) => Err("timeout esperando respuesta de clangd".to_string()),
+        Err(mpsc::RecvTimeoutError::Disconnected) => Err("canal LSP desconectado".to_string()),
+    }
+}
+
+fn handle_incoming(app: &AppHandle, inner: &Arc<Inner>, msg: Value) {
+    // Response
+    if let Some(id_val) = msg.get("id") {
+        if msg.get("method").is_none() {
+            if let Some(id) = id_val.as_i64() {
+                if let Some(pending) = inner.pending.lock().unwrap().remove(&id) {
+                    if let Some(err) = msg.get("error") {
+                        let message = err.get("message").and_then(|m| m.as_str()).unwrap_or("error LSP").to_string();
+                        let _ = pending.tx.send(Err(message));
+                    } else {
+                        let _ = pending.tx.send(Ok(msg.get("result").cloned().unwrap_or(Value::Null)));
+                    }
+                }
+            }
+            return;
+        }
+    }
+
+    // Server -> client request/notification
+    if let Some(method) = msg.get("method").and_then(|m| m.as_str()) {
+        let params = msg.get("params").cloned().unwrap_or(Value::Null);
+        match method {
+            "textDocument/publishDiagnostics" => {
+                let uri = params.get("uri").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let diagnostics: Vec<LspDiagnostic> = params
+                    .get("diagnostics")
+                    .and_then(|v| serde_json::from_value(v.clone()).ok())
+                    .unwrap_or_default();
+                let _ = app.emit("lsp://diagnostics", DiagnosticPayload { uri, diagnostics });
+            }
+            "window/logMessage" | "window/showMessage" | "$/progress" | "telemetry/event" => {
+                let message = params.get("message").and_then(|m| m.as_str()).unwrap_or("").to_string();
+                let _ = app.emit("lsp://log", json!({"method": method, "message": message, "params": params}));
+            }
+            _ => {
+                // Reply to server-side requests that expect a response
+                if let Some(id_val) = msg.get("id") {
+                    let response = json!({"jsonrpc":"2.0","id": id_val, "result": Value::Null});
+                    let _ = send_raw(inner, &response);
+                }
+            }
+        }
+    }
+}
+
+fn spawn_reader(app: AppHandle, inner: Arc<Inner>, stdout: ChildStdout) {
+    thread::spawn(move || {
+        let mut reader = BufReader::new(stdout);
+        loop {
+            match read_message(&mut reader) {
+                Ok(Some(msg)) => handle_incoming(&app, &inner, msg),
+                Ok(None) => {
+                    let _ = app.emit("lsp://status", json!({"state":"stopped","message":"clangd terminó"}));
+                    break;
+                }
+                Err(err) => {
+                    let _ = app.emit("lsp://status", json!({"state":"error","message":err}));
+                    break;
+                }
+            }
+        }
+        // fail pending
+        let mut pending = inner.pending.lock().unwrap();
+        for (_, p) in pending.drain() {
+            let _ = p.tx.send(Err("clangd se detuvo".to_string()));
+        }
+    });
+}
+
+fn uri_from_path(path: &str) -> String {
+    if path.starts_with("file://") {
+        return path.to_string();
+    }
+    // basic file:// URI encoding for spaces and common chars
+    let mut out = String::from("file://");
+    for ch in path.chars() {
+        match ch {
+            'A'..='Z' | 'a'..='z' | '0'..='9' | '-' | '_' | '.' | '~' | '/' | ':' => out.push(ch),
+            ' ' => out.push_str("%20"),
+            _ => {
+                let mut buf = [0u8; 4];
+                for b in ch.encode_utf8(&mut buf).as_bytes() {
+                    out.push('%');
+                    out.push_str(&format!("{:02X}", b));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Convierte un `file://` URI de vuelta a una ruta de sistema (para buscar
+/// `compile_commands.json` o `.clangd` en la carpeta raíz).
+fn path_from_uri(uri: &str) -> String {
+    let mut raw = uri.strip_prefix("file://").unwrap_or(uri).as_bytes().to_vec();
+    // file:///C:/... -> C:/... en Windows
+    if raw.first() == Some(&b'/') && raw.get(2) == Some(&b':') {
+        raw.remove(0);
+    }
+    let mut out: Vec<u8> = Vec::with_capacity(raw.len());
+    let mut i = 0;
+    while i < raw.len() {
+        if raw[i] == b'%' && i + 2 < raw.len() {
+            let high = (raw[i + 1] as char).to_digit(16);
+            let low = (raw[i + 2] as char).to_digit(16);
+            if let (Some(high), Some(low)) = (high, low) {
+                out.push((high * 16 + low) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(raw[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn ensure_inner(state: &State<LspState>) -> Result<Arc<Inner>, String> {
+    let guard = state.0.lock().map_err(|_| "state lock poisoned".to_string())?;
+    guard.clone().ok_or_else(|| "clangd no está iniciado. Usa lsp_start primero.".to_string())
+}
+
+#[tauri::command]
+pub async fn lsp_start(app: AppHandle, state: State<'_, LspState>, root_uri: Option<String>) -> Result<bool, String> {
+    // If already running, return ok
+    if let Some(existing) = state.0.lock().unwrap().clone() {
+        // update root if provided
+        if let Some(r) = root_uri {
+            *existing.root_uri.lock().unwrap() = Some(uri_from_path(&r));
+        }
+        return Ok(true);
+    }
+
+    let mut cmd = Command::new("clangd");
+    cmd.arg("--background-index")
+        .arg("--header-insertion=iwyu")
+        .arg("--completion-style=detailed")
+        .arg("--clang-tidy")
+        .arg("--pch-storage=memory");
+
+    // Si hay compile_commands.json (raíz o carpeta de build), le decimos a clangd
+    // dónde está para que use los flags reales del proyecto.
+    if let Some(r) = root_uri.as_deref() {
+        let root = path_from_uri(r);
+        if let Some(dir) = crate::project::find_compile_commands_dir(std::path::Path::new(&root)) {
+            cmd.arg(format!("--compile-commands-dir={}", dir.to_string_lossy()));
+        }
+    }
+
+    cmd.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+
+    let mut child = cmd.spawn().map_err(|e| format!("No se pudo iniciar clangd: {e}. ¿Está instalado clangd?"))?;
+    let stdin = child.stdin.take().ok_or("no stdin de clangd")?;
+    let stdout = child.stdout.take().ok_or("no stdout de clangd")?;
+
+    let inner = Arc::new(Inner {
+        stdin: Mutex::new(stdin),
+        child: Mutex::new(child),
+        next_id: AtomicI64::new(1),
+        pending: Mutex::new(HashMap::new()),
+        initialized: Mutex::new(false),
+        root_uri: Mutex::new(root_uri.map(|r| uri_from_path(&r))),
+        open_docs: Mutex::new(HashMap::new()),
+    });
+
+    spawn_reader(app.clone(), inner.clone(), stdout);
+    *state.0.lock().unwrap() = Some(inner.clone());
+
+    // initialize
+    let root = inner.root_uri.lock().unwrap().clone();
+    let params = json!({
+        "processId": std::process::id(),
+        "rootUri": root,
+        "capabilities": {
+            "textDocument": {
+                "synchronization": { "didSave": true, "dynamicRegistration": false },
+                "completion": { "completionItem": { "snippetSupport": false, "documentationFormat": ["plaintext"] } },
+                "hover": { "contentFormat": ["plaintext", "markdown"] },
+                "definition": { "dynamicRegistration": false },
+                "declaration": { "dynamicRegistration": false },
+                "implementation": { "dynamicRegistration": false },
+                "references": { "dynamicRegistration": false },
+                "documentSymbol": { "hierarchicalDocumentSymbolSupport": true, "labelSupport": true },
+                "rename": { "dynamicRegistration": false, "prepareSupport": true },
+                "codeAction": {
+                    "codeActionLiteralSupport": {
+                        "codeActionKind": {
+                            "valueSet": ["quickfix", "refactor", "source", "source.organizeImports"]
+                        }
+                    }
+                },
+                "inlayHint": true,
+                "publishDiagnostics": { "relatedInformation": false }
+            },
+            "workspace": {
+                "workspaceFolders": true,
+                "symbol": { "dynamicRegistration": false }
+            }
+        },
+        "clientInfo": { "name": "cpp-ide-tauri", "version": "0.1.0" }
+    });
+
+    let rx = send_request(&inner, "initialize", params)?;
+    let _init_result = wait_response(rx, 10000)?;
+    send_notification(&inner, "initialized", json!({}))?;
+    *inner.initialized.lock().unwrap() = true;
+    let _ = app.emit("lsp://status", json!({"state":"ready","message":"clangd listo"}));
+    Ok(true)
+}
+
+#[tauri::command]
+pub fn lsp_stop(state: State<'_, LspState>) -> Result<bool, String> {
+    let inner_opt = state.0.lock().unwrap().take();
+    if let Some(inner) = inner_opt {
+        // try graceful shutdown
+        if let Ok(rx) = send_request(&inner, "shutdown", Value::Null) {
+            let _ = wait_response(rx, 1500);
+        }
+        let _ = send_notification(&inner, "exit", Value::Null);
+        if let Ok(mut child) = inner.child.lock() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        *inner.initialized.lock().unwrap() = false;
+    }
+    Ok(true)
+}
+
+#[tauri::command]
+pub fn lsp_open(state: State<'_, LspState>, uri: String, language_id: String, version: i32, text: String) -> Result<bool, String> {
+    let inner = ensure_inner(&state)?;
+    let uri = uri_from_path(&uri);
+    inner.open_docs.lock().unwrap().insert(uri.clone(), version);
+    send_notification(&inner, "textDocument/didOpen", json!({
+        "textDocument": { "uri": uri, "languageId": language_id, "version": version, "text": text }
+    }))?;
+    Ok(true)
+}
+
+#[tauri::command]
+pub fn lsp_change(state: State<'_, LspState>, uri: String, version: i32, text: String) -> Result<bool, String> {
+    let inner = ensure_inner(&state)?;
+    let uri = uri_from_path(&uri);
+    inner.open_docs.lock().unwrap().insert(uri.clone(), version);
+    send_notification(&inner, "textDocument/didChange", json!({
+        "textDocument": { "uri": uri, "version": version },
+        "contentChanges": [ { "text": text } ]
+    }))?;
+    Ok(true)
+}
+
+#[tauri::command]
+pub fn lsp_completion(state: State<'_, LspState>, uri: String, line: u32, character: u32) -> Result<Vec<CompletionItemOut>, String> {
+    let inner = ensure_inner(&state)?;
+    let uri = uri_from_path(&uri);
+    let rx = send_request(&inner, "textDocument/completion", json!({
+        "textDocument": {"uri": uri},
+        "position": {"line": line, "character": character},
+        "context": {"triggerKind": 1}
+    }))?;
+    let result = wait_response(rx, 4000)?;
+    let items_val = if result.is_array() { result } else { result.get("items").cloned().unwrap_or(Value::Array(vec![])) };
+    let mut out: Vec<CompletionItemOut> = Vec::new();
+    if let Some(arr) = items_val.as_array() {
+        for item in arr.iter().take(80) {
+            let label = item.get("label").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            if label.is_empty() { continue; }
+            let kind = item.get("kind").and_then(|v| v.as_u64()).map(|v| v as u32);
+            let detail = item.get("detail").and_then(|v| v.as_str()).map(|s| s.to_string());
+            // prefer textEdit.newText, then insertText, then label
+            let insert_text = item.get("textEdit")
+                .and_then(|te| te.get("newText"))
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string())
+                .or_else(|| item.get("insertText").and_then(|v| v.as_str()).map(|s| s.to_string()));
+            let insert_text_format = item.get("insertTextFormat").and_then(|v| v.as_u64()).map(|v| v as u32);
+            out.push(CompletionItemOut { label, kind, detail, insert_text, insert_text_format });
+        }
+    }
+    Ok(out)
+}
+
+#[tauri::command]
+pub fn lsp_hover(state: State<'_, LspState>, uri: String, line: u32, character: u32) -> Result<Option<HoverOut>, String> {
+    let inner = ensure_inner(&state)?;
+    let uri = uri_from_path(&uri);
+    let rx = send_request(&inner, "textDocument/hover", json!({
+        "textDocument": {"uri": uri},
+        "position": {"line": line, "character": character}
+    }))?;
+    let result = wait_response(rx, 3000)?;
+    if result.is_null() { return Ok(None); }
+    let contents = extract_hover_contents(&result.get("contents").cloned().unwrap_or(Value::Null));
+    if contents.trim().is_empty() { return Ok(None); }
+    let range = result.get("range").and_then(|r| serde_json::from_value::<LspRange>(r.clone()).ok());
+    Ok(Some(HoverOut { contents, range }))
+}
+
+fn extract_hover_contents(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.clone(),
+        Value::Object(map) => {
+            if let Some(val) = map.get("value").and_then(|x| x.as_str()) { return val.to_string(); }
+            String::new()
+        }
+        Value::Array(arr) => {
+            let mut parts: Vec<String> = Vec::new();
+            for item in arr {
+                let s = extract_hover_contents(item);
+                if !s.trim().is_empty() { parts.push(s); }
+            }
+            parts.join("\n\n")
+        }
+        _ => String::new(),
+    }
+}
+
+#[tauri::command]
+pub fn lsp_definition(state: State<'_, LspState>, uri: String, line: u32, character: u32) -> Result<Option<LocationOut>, String> {
+    let inner = ensure_inner(&state)?;
+    let uri = uri_from_path(&uri);
+    let rx = send_request(&inner, "textDocument/definition", json!({
+        "textDocument": {"uri": uri},
+        "position": {"line": line, "character": character}
+    }))?;
+    let result = wait_response(rx, 3000)?;
+    if result.is_null() { return Ok(None); }
+    // result can be Location | Location[] | LocationLink[]
+    let loc_val = if result.is_array() {
+        result.as_array().and_then(|a| a.first()).cloned().unwrap_or(Value::Null)
+    } else {
+        result
+    };
+    if loc_val.is_null() { return Ok(None); }
+    // LocationLink has targetUri/targetSelectionRange
+    let (uri_out, range_out) = if let Some(u) = loc_val.get("targetUri") {
+        let r = loc_val.get("targetSelectionRange").or_else(|| loc_val.get("targetRange")).cloned().unwrap_or(Value::Null);
+        (u.as_str().unwrap_or("").to_string(), r)
+    } else {
+        let u = loc_val.get("uri").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let r = loc_val.get("range").cloned().unwrap_or(Value::Null);
+        (u, r)
+    };
+    if uri_out.is_empty() { return Ok(None); }
+    let range: LspRange = serde_json::from_value(range_out).unwrap_or(LspRange{ start: LspPosition{line:0,character:0}, end: LspPosition{line:0,character:0}});
+    Ok(Some(LocationOut { uri: uri_out, range }))
+}
+
+/// Convierte la respuesta LSP (Location | Location[] | LocationLink[]) a ubicaciones.
+fn locations_from_value(result: &Value) -> Vec<LocationOut> {
+    let values: Vec<Value> = if result.is_array() {
+        result.as_array().cloned().unwrap_or_default()
+    } else if result.is_object() {
+        vec![result.clone()]
+    } else {
+        Vec::new()
+    };
+
+    let zero = LspRange {
+        start: LspPosition { line: 0, character: 0 },
+        end: LspPosition { line: 0, character: 0 },
+    };
+    let mut out: Vec<LocationOut> = Vec::new();
+    for value in values {
+        // LocationLink usa targetUri/targetSelectionRange; Location usa uri/range.
+        let (uri, range_value) = if let Some(u) = value.get("targetUri") {
+            let r = value
+                .get("targetSelectionRange")
+                .or_else(|| value.get("targetRange"))
+                .cloned()
+                .unwrap_or(Value::Null);
+            (u.as_str().unwrap_or("").to_string(), r)
+        } else {
+            (
+                value.get("uri").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                value.get("range").cloned().unwrap_or(Value::Null),
+            )
+        };
+        if uri.is_empty() {
+            continue;
+        }
+        let range: LspRange = serde_json::from_value(range_value).unwrap_or(zero.clone());
+        out.push(LocationOut { uri, range });
+    }
+    out
+}
+
+fn range_or_zero(value: Option<&Value>) -> LspRange {
+    value
+        .and_then(|v| serde_json::from_value::<LspRange>(v.clone()).ok())
+        .unwrap_or(LspRange {
+            start: LspPosition { line: 0, character: 0 },
+            end: LspPosition { line: 0, character: 0 },
+        })
+}
+
+/// Parsea DocumentSymbol[] (y SymbolInformation[] como fallback) a un árbol serializable.
+fn parse_document_symbols(value: &Value) -> Vec<DocumentSymbolOut> {
+    let items = match value.as_array() {
+        Some(arr) => arr,
+        None => return Vec::new(),
+    };
+    let mut out: Vec<DocumentSymbolOut> = Vec::new();
+    for item in items {
+        let name = item.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        if name.is_empty() {
+            continue;
+        }
+        let kind = item.get("kind").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+        let detail = item.get("detail").and_then(|v| v.as_str()).map(|s| s.to_string());
+
+        // Servidores antiguos devuelven SymbolInformation con `location`.
+        if let Some(location) = item.get("location") {
+            let range = range_or_zero(location.get("range"));
+            let container = item.get("containerName").and_then(|v| v.as_str()).map(|s| s.to_string());
+            out.push(DocumentSymbolOut {
+                name,
+                kind,
+                detail: detail.or(container),
+                range: range.clone(),
+                selection_range: range,
+                children: Vec::new(),
+            });
+            continue;
+        }
+
+        out.push(DocumentSymbolOut {
+            name,
+            kind,
+            detail,
+            range: range_or_zero(item.get("range")),
+            selection_range: range_or_zero(item.get("selectionRange")),
+            children: item.get("children").map(parse_document_symbols).unwrap_or_default(),
+        });
+    }
+    out
+}
+
+fn parse_workspace_symbols(value: &Value) -> Vec<WorkspaceSymbolOut> {
+    let items = match value.as_array() {
+        Some(arr) => arr,
+        None => return Vec::new(),
+    };
+    let mut out: Vec<WorkspaceSymbolOut> = Vec::new();
+    for item in items {
+        let name = item.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        if name.is_empty() {
+            continue;
+        }
+        let kind = item.get("kind").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+        let container_name = item.get("containerName").and_then(|v| v.as_str()).map(|s| s.to_string());
+        let location = item.get("location").cloned().unwrap_or(Value::Null);
+        let uri = location.get("uri").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        if uri.is_empty() {
+            continue;
+        }
+        out.push(WorkspaceSymbolOut {
+            name,
+            kind,
+            container_name,
+            uri,
+            range: range_or_zero(location.get("range")),
+        });
+    }
+    out
+}
+
+#[tauri::command]
+pub fn lsp_document_symbols(state: State<'_, LspState>, uri: String) -> Result<Vec<DocumentSymbolOut>, String> {
+    let inner = ensure_inner(&state)?;
+    let uri = uri_from_path(&uri);
+    let rx = send_request(
+        &inner,
+        "textDocument/documentSymbol",
+        json!({ "textDocument": { "uri": uri } }),
+    )?;
+    let result = wait_response(rx, 4000)?;
+    Ok(parse_document_symbols(&result))
+}
+
+#[tauri::command]
+pub fn lsp_workspace_symbols(state: State<'_, LspState>, query: String) -> Result<Vec<WorkspaceSymbolOut>, String> {
+    let inner = ensure_inner(&state)?;
+    let rx = send_request(&inner, "workspace/symbol", json!({ "query": query }))?;
+    let result = wait_response(rx, 5000)?;
+    Ok(parse_workspace_symbols(&result))
+}
+
+#[tauri::command]
+pub fn lsp_declaration(
+    state: State<'_, LspState>,
+    uri: String,
+    line: u32,
+    character: u32,
+) -> Result<Option<LocationOut>, String> {
+    let inner = ensure_inner(&state)?;
+    let uri = uri_from_path(&uri);
+    let rx = send_request(
+        &inner,
+        "textDocument/declaration",
+        json!({
+            "textDocument": {"uri": uri},
+            "position": {"line": line, "character": character}
+        }),
+    )?;
+    let result = wait_response(rx, 3000)?;
+    Ok(locations_from_value(&result).into_iter().next())
+}
+
+#[tauri::command]
+pub fn lsp_implementation(
+    state: State<'_, LspState>,
+    uri: String,
+    line: u32,
+    character: u32,
+) -> Result<Vec<LocationOut>, String> {
+    let inner = ensure_inner(&state)?;
+    let uri = uri_from_path(&uri);
+    let rx = send_request(
+        &inner,
+        "textDocument/implementation",
+        json!({
+            "textDocument": {"uri": uri},
+            "position": {"line": line, "character": character}
+        }),
+    )?;
+    let result = wait_response(rx, 4000)?;
+    Ok(locations_from_value(&result))
+}
+
+#[tauri::command]
+pub fn lsp_references(
+    state: State<'_, LspState>,
+    uri: String,
+    line: u32,
+    character: u32,
+) -> Result<Vec<LocationOut>, String> {
+    let inner = ensure_inner(&state)?;
+    let uri = uri_from_path(&uri);
+    let rx = send_request(
+        &inner,
+        "textDocument/references",
+        json!({
+            "textDocument": {"uri": uri},
+            "position": {"line": line, "character": character},
+            "context": {"includeDeclaration": true}
+        }),
+    )?;
+    let result = wait_response(rx, 4000)?;
+    Ok(locations_from_value(&result))
+}
+
+fn push_rename_edits(out: &mut Vec<RenameEditOut>, uri: &str, edits: Option<&Vec<Value>>) {
+    let Some(edits) = edits else { return };
+    for edit in edits {
+        let new_text = edit.get("newText").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let range = range_or_zero(edit.get("range"));
+        let duplicated = out.iter().any(|existing| {
+            existing.uri == uri
+                && existing.new_text == new_text
+                && existing.range.start.line == range.start.line
+                && existing.range.start.character == range.start.character
+                && existing.range.end.line == range.end.line
+                && existing.range.end.character == range.end.character
+        });
+        if !duplicated {
+            out.push(RenameEditOut { uri: uri.to_string(), range, new_text });
+        }
+    }
+}
+
+/// Acepta WorkspaceEdit.changes y WorkspaceEdit.documentChanges.
+fn rename_edits_from_workspace_edit(value: &Value) -> Vec<RenameEditOut> {
+    let mut out: Vec<RenameEditOut> = Vec::new();
+    if let Some(changes) = value.get("changes").and_then(|v| v.as_object()) {
+        for (uri, edits) in changes {
+            push_rename_edits(&mut out, uri, edits.as_array());
+        }
+    }
+    if let Some(document_changes) = value.get("documentChanges").and_then(|v| v.as_array()) {
+        for change in document_changes {
+            let uri = change
+                .get("textDocument")
+                .and_then(|doc| doc.get("uri"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if uri.is_empty() {
+                continue;
+            }
+            push_rename_edits(&mut out, uri, change.get("edits").and_then(|v| v.as_array()));
+        }
+    }
+    out
+}
+
+fn inlay_label(value: Option<&Value>) -> String {
+    match value {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Array(parts)) => parts
+            .iter()
+            .filter_map(|part| part.get("value").and_then(|v| v.as_str()))
+            .collect::<Vec<_>>()
+            .join(""),
+        _ => String::new(),
+    }
+}
+
+fn parse_inlay_hints(value: &Value) -> Vec<InlayHintOut> {
+    let items = match value.as_array() {
+        Some(arr) => arr,
+        None => return Vec::new(),
+    };
+    let mut out: Vec<InlayHintOut> = Vec::new();
+    for item in items {
+        let Some(position) = item.get("position") else { continue };
+        let line = position.get("line").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+        let character = position.get("character").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+        let label = inlay_label(item.get("label"));
+        if label.is_empty() {
+            continue;
+        }
+        out.push(InlayHintOut {
+            line,
+            character,
+            label,
+            kind: item.get("kind").and_then(|v| v.as_u64()).map(|v| v as u32),
+            padding_left: item.get("paddingLeft").and_then(|v| v.as_bool()).unwrap_or(false),
+            padding_right: item.get("paddingRight").and_then(|v| v.as_bool()).unwrap_or(false),
+        });
+    }
+    out
+}
+
+fn parse_code_actions(value: &Value) -> Vec<CodeActionOut> {
+    let items = match value.as_array() {
+        Some(arr) => arr,
+        None => return Vec::new(),
+    };
+    let mut out: Vec<CodeActionOut> = Vec::new();
+    for item in items {
+        let title = item.get("title").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        if title.is_empty() {
+            continue;
+        }
+        let edits = item.get("edit").map(rename_edits_from_workspace_edit).unwrap_or_default();
+        let (command, arguments) = match item.get("command") {
+            Some(Value::Object(obj)) => (
+                obj.get("command").and_then(|v| v.as_str()).map(|s| s.to_string()),
+                obj.get("arguments").cloned(),
+            ),
+            Some(Value::String(s)) => (Some(s.clone()), None),
+            _ => (None, None),
+        };
+        out.push(CodeActionOut {
+            title,
+            kind: item.get("kind").and_then(|v| v.as_str()).map(|s| s.to_string()),
+            is_preferred: item.get("isPreferred").and_then(|v| v.as_bool()).unwrap_or(false),
+            edits,
+            command,
+            arguments,
+        });
+    }
+    out
+}
+
+#[tauri::command]
+pub fn lsp_code_actions(
+    state: State<'_, LspState>,
+    uri: String,
+    line: u32,
+    character: u32,
+    diagnostics: Option<Vec<LspDiagnostic>>,
+) -> Result<Vec<CodeActionOut>, String> {
+    let inner = ensure_inner(&state)?;
+    let uri = uri_from_path(&uri);
+    let position = json!({ "line": line, "character": character });
+    let rx = send_request(
+        &inner,
+        "textDocument/codeAction",
+        json!({
+            "textDocument": { "uri": uri },
+            "range": { "start": position.clone(), "end": position },
+            "context": { "diagnostics": diagnostics.unwrap_or_default() }
+        }),
+    )?;
+    let result = wait_response(rx, 4000)?;
+    Ok(parse_code_actions(&result))
+}
+
+#[tauri::command]
+pub fn lsp_execute_command(
+    state: State<'_, LspState>,
+    command: String,
+    arguments: Option<Value>,
+) -> Result<bool, String> {
+    let inner = ensure_inner(&state)?;
+    let args = arguments.unwrap_or(Value::Array(Vec::new()));
+    let rx = send_request(
+        &inner,
+        "workspace/executeCommand",
+        json!({ "command": command, "arguments": args }),
+    )?;
+    let _ = wait_response(rx, 5000)?;
+    Ok(true)
+}
+
+#[tauri::command]
+pub fn lsp_inlay_hints(state: State<'_, LspState>, uri: String) -> Result<Vec<InlayHintOut>, String> {
+    let inner = ensure_inner(&state)?;
+    let uri = uri_from_path(&uri);
+    let rx = send_request(
+        &inner,
+        "textDocument/inlayHint",
+        json!({ "textDocument": { "uri": uri } }),
+    )?;
+    let result = wait_response(rx, 4000)?;
+    Ok(parse_inlay_hints(&result))
+}
+
+#[tauri::command]
+pub fn lsp_prepare_rename(
+    state: State<'_, LspState>,
+    uri: String,
+    line: u32,
+    character: u32,
+) -> Result<Option<PrepareRenameOut>, String> {
+    let inner = ensure_inner(&state)?;
+    let uri = uri_from_path(&uri);
+    let rx = send_request(
+        &inner,
+        "textDocument/prepareRename",
+        json!({
+            "textDocument": {"uri": uri},
+            "position": {"line": line, "character": character}
+        }),
+    )?;
+    let result = wait_response(rx, 3000)?;
+    if result.is_null() {
+        return Ok(None);
+    }
+    // clangd devuelve { range, placeholder }; algunos servidores devuelven solo un Range.
+    let range = if result.get("range").is_some() {
+        range_or_zero(result.get("range"))
+    } else {
+        range_or_zero(Some(&result))
+    };
+    let placeholder = result.get("placeholder").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    Ok(Some(PrepareRenameOut { range, placeholder }))
+}
+
+#[tauri::command]
+pub fn lsp_rename_symbol(
+    state: State<'_, LspState>,
+    uri: String,
+    line: u32,
+    character: u32,
+    new_name: String,
+) -> Result<Vec<RenameEditOut>, String> {
+    if new_name.trim().is_empty() {
+        return Err("El nuevo nombre no puede estar vacío".to_string());
+    }
+    let inner = ensure_inner(&state)?;
+    let uri = uri_from_path(&uri);
+    let rx = send_request(
+        &inner,
+        "textDocument/rename",
+        json!({
+            "textDocument": {"uri": uri},
+            "position": {"line": line, "character": character},
+            "newName": new_name
+        }),
+    )?;
+    let result = wait_response(rx, 5000)?;
+    Ok(rename_edits_from_workspace_edit(&result))
+}
+
+#[tauri::command]
+pub fn lsp_close(state: State<'_, LspState>, uri: String) -> Result<bool, String> {
+    let inner = ensure_inner(&state)?;
+    let uri = uri_from_path(&uri);
+    inner.open_docs.lock().unwrap().remove(&uri);
+    send_notification(&inner, "textDocument/didClose", json!({
+        "textDocument": { "uri": uri }
+    }))?;
+    Ok(true)
+}

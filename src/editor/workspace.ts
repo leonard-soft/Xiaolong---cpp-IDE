@@ -1,0 +1,112 @@
+import { invoke } from "@tauri-apps/api/core";
+import { open } from "@tauri-apps/plugin-dialog";
+
+export type FsEntry = { name: string; path: string; is_dir: boolean };
+
+export async function pickFolder(): Promise<string | null> {
+  const selected = await open({ directory: true, multiple: false, title: "Abrir carpeta" });
+  if (typeof selected === "string") return selected;
+  return null;
+}
+
+export async function listDir(path: string): Promise<FsEntry[]> {
+  return await invoke<FsEntry[]>("fs_list_dir", { path });
+}
+
+export async function readFile(path: string): Promise<string> {
+  return await invoke<string>("fs_read_file", { path });
+}
+
+export async function writeFile(path: string, contents: string): Promise<void> {
+  await invoke("fs_write_file", { path, contents });
+}
+
+export async function createFolder(parent: string, name: string): Promise<string> {
+  return await invoke<string>("fs_create_dir", { parent, name });
+}
+
+export async function createFile(parent: string, name: string, contents = ""): Promise<string> {
+  return await invoke<string>("fs_create_file", { parent, name, contents });
+}
+
+export async function renamePath(from: string, to: string): Promise<string> {
+  return await invoke<string>("fs_rename", { from, to });
+}
+
+export async function removePath(path: string): Promise<void> {
+  await invoke("fs_remove", { path });
+}
+
+export function dirname(path: string): string {
+  const normalized = path.replace(/\\/g, "/");
+  const idx = normalized.lastIndexOf("/");
+  return idx <= 0 ? normalized : normalized.slice(0, idx);
+}
+
+export function pathFromUri(uri: string): string {
+  if (!uri.startsWith("file://")) return uri;
+  try {
+    let path = decodeURIComponent(uri.slice("file://".length));
+    // file:///C:/... -> C:/... en Windows
+    if (/^\/[A-Za-z]:\//.test(path)) path = path.slice(1);
+    return path;
+  } catch {
+    return uri.slice("file://".length);
+  }
+}
+
+export function basename(path: string): string {
+  const parts = path.replace(/\\/g, "/").split("/").filter(Boolean);
+  return parts[parts.length - 1] || path;
+}
+
+export function extname(path: string): string {
+  const name = basename(path);
+  const idx = name.lastIndexOf(".");
+  return idx >= 0 ? name.slice(idx).toLowerCase() : "";
+}
+
+export function languageNameForPath(path: string): string {
+  const name = basename(path);
+  if (name.toLowerCase() === "cmakelists.txt") return "CMake";
+  if (name === "Makefile" || name === "makefile" || name === "GNUmakefile") return "Makefile";
+  if (name === ".clangd" || name === ".clang-format") return "YAML";
+  if (name === "compile_commands.json") return "JSON (compile commands)";
+  const ext = extname(path);
+  switch (ext) {
+    case ".cpp": case ".cc": case ".cxx": case ".hpp": case ".hh": case ".hxx": return "C++";
+    case ".c": case ".h": return "C";
+    case ".rs": return "Rust";
+    case ".ts": case ".tsx": return "TypeScript";
+    case ".js": case ".jsx": return "JavaScript";
+    case ".json": return "JSON";
+    case ".html": return "HTML";
+    case ".css": return "CSS";
+    case ".md": return "Markdown";
+    case ".toml": return "TOML";
+    default: return "Texto";
+  }
+}
+
+/** Icono compacto para C/C++ y archivos de configuración del proyecto; el resto mantiene ◆. */
+export function fileIcon(path: string): { label: string; className: string } | null {
+  const name = basename(path);
+  const ext = extname(path);
+  if (name.toLowerCase() === "cmakelists.txt") return { label: "CM", className: "file-cmake" };
+  if (name === "compile_commands.json") return { label: "CC", className: "file-compile" };
+  if (name === "Makefile" || name === "makefile" || name === "GNUmakefile") return { label: "MK", className: "file-makefile" };
+  if (name === ".clangd") return { label: "CD", className: "file-clangd" };
+  if (name === ".clang-format") return { label: "CF", className: "file-clang-format" };
+  if (ext === ".hpp" || ext === ".hh" || ext === ".hxx") return { label: "H+", className: "file-hpp" };
+  if (ext === ".h") return { label: "H", className: "file-h" };
+  if (ext === ".c") return { label: "C", className: "file-c" };
+  if (ext === ".cpp" || ext === ".cc" || ext === ".cxx") return { label: "C+", className: "file-cpp" };
+  return null;
+}
+
+export function isTextLike(path: string): boolean {
+  const name = basename(path);
+  if (name === "Makefile" || name === "makefile" || name === "GNUmakefile") return true;
+  const ext = extname(path);
+  return [".cpp",".cc",".cxx",".hpp",".hh",".hxx",".c",".h",".rs",".ts",".tsx",".js",".jsx",".json",".html",".css",".md",".toml",".txt",".yml",".yaml",".xml",".svg",".gitignore",".lock",".cfg",".ini",".py",".java",".go"].includes(ext) || name.startsWith(".");
+}

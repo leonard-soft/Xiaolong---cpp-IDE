@@ -1,0 +1,55 @@
+mod fs;
+mod lsp;
+mod project;
+mod project_settings;
+mod task_runner;
+
+use lsp::LspState;
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
+        .manage(LspState::new())
+        .invoke_handler(tauri::generate_handler![
+            fs::fs_read_file,
+            fs::fs_write_file,
+            fs::fs_list_dir,
+            fs::fs_create_dir,
+            fs::fs_create_file,
+            fs::fs_rename,
+            fs::fs_remove,
+            project::project_detect_config,
+            project_settings::project_settings_load,
+            project_settings::project_settings_save,
+            project_settings::project_create_cmake,
+            project_settings::project_build,
+            project_settings::project_run,
+            project_settings::project_clean,
+            project_settings::project_cmake_status,
+            project_settings::project_reconfigure_cmake,
+            project_settings::project_new,
+            task_runner::project_task_run,
+            lsp::lsp_start,
+            lsp::lsp_stop,
+            lsp::lsp_open,
+            lsp::lsp_close,
+            lsp::lsp_change,
+            lsp::lsp_completion,
+            lsp::lsp_hover,
+            lsp::lsp_definition,
+            lsp::lsp_declaration,
+            lsp::lsp_implementation,
+            lsp::lsp_references,
+            lsp::lsp_document_symbols,
+            lsp::lsp_workspace_symbols,
+            lsp::lsp_prepare_rename,
+            lsp::lsp_rename_symbol,
+            lsp::lsp_code_actions,
+            lsp::lsp_execute_command,
+            lsp::lsp_inlay_hints
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running tauri application");
+}
