@@ -18,3 +18,11 @@ The editor is built on CodeMirror 6 and includes:
 - Atajos: `Tab` / `Shift+Tab` indentan o desindentan la selección.
 
 Los ajustes se aplican en caliente mediante `Compartment` y se guardan en `localStorage` (`cpp-ide.editor-settings.v1`).
+
+## Project features
+
+- Runner de tareas `configure` / `build` / `run` / `test` con comandos configurables en `.cpp-ide.json` o `.cpp-ide.toml` (vacío = generar desde compilador/flags/targets).
+- Panel de salida en tiempo real con estado, contador de problemas y lista clicable de errores/avisos de GCC/Clang.
+- Perfiles **Debug** / **Release**: cada uno define tipo de build, flags adicionales y rutas opcionales de build/binario; el perfil activo se aplica a tareas, build/run/clean y generación de `CMakeLists.txt`.
+- Tarea por defecto configurable (botón `▶` en el panel de salida o `F5`). Los comandos personalizados pueden usar marcadores como `${PROFILE}`, `${BUILD_TYPE}`, `${BUILD_DIR}`, `${BINARY_DIR}`, `${FLAGS}`, `${COMPILER}` y `${STANDARD}`.
+

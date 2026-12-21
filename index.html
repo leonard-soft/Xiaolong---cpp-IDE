@@ -26,6 +26,7 @@
           <button id="btn-save" class="btn btn-ghost" title="Guardar (Ctrl+S)">Guardar</button>
           <button id="btn-reload" class="btn btn-ghost" title="Recargar desde disco">Recargar</button>
           <button id="btn-find" class="btn btn-ghost" title="Buscar (Ctrl+F)">Buscar</button>
+          <button id="btn-toggle-build" class="btn btn-ghost" title="Mostrar/Ocultar salida de build">Salida</button>
           <button id="btn-commands" class="btn btn-ghost" title="Ver comandos y atajos (F1)">Comandos</button>
           <button id="btn-settings" class="btn btn-ghost" title="Ajustes del editor">Ajustes</button>
         </div>
@@ -122,6 +123,33 @@
               </div>
             </div>
           </div>
+          <section id="build-panel" class="build-panel hidden" aria-label="Salida de build">
+            <div class="build-panel-header">
+              <div class="build-panel-left">
+                <span class="panel-title">SALIDA / TAREAS</span>
+                <span id="build-status" class="build-status">Sin ejecutar</span>
+                <span id="build-profile" class="profile-badge" title="Perfil activo">Debug</span>
+                <span id="problems-count" class="problems-count" title="Problemas detectados por GCC/Clang">0 problemas</span>
+                <button id="btn-problems-toggle" class="btn btn-small" title="Mostrar/Ocultar lista de problemas">Problemas</button>
+              </div>
+              <div class="build-panel-actions">
+                <button id="btn-build-default" class="btn btn-small btn-primary" title="Ejecutar tarea por defecto (F5)">▶ Build</button>
+                <button id="btn-build-clean" class="btn btn-small" title="Limpiar artefactos">Limpiar</button>
+                <button id="btn-build-configure" class="btn btn-small" title="Ejecutar tarea configure">Configurar</button>
+                <button id="btn-build-test" class="btn btn-small" title="Ejecutar tests">Test</button>
+                <button id="btn-build-run" class="btn btn-small" title="Ejecutar tarea run">Run</button>
+                <button id="btn-build-compile" class="btn btn-small btn-primary" title="Ejecutar tarea build">Build</button>
+                <button id="btn-build-stop-clear" class="icon-btn" title="Limpiar salida">⌫</button>
+                <button id="btn-build-close" class="icon-btn" title="Ocultar panel">×</button>
+              </div>
+            </div>
+            <div class="build-panel-body">
+              <pre id="build-output" class="build-output" aria-live="polite">—</pre>
+              <div id="problems-panel" class="problems-panel hidden" aria-label="Problemas">
+                <div id="problems-list" class="problems-list"></div>
+              </div>
+            </div>
+          </section>
         </main>
       </div>
 
@@ -221,6 +249,22 @@
         </div>
       </div>
 
+      <div id="palette-overlay" class="modal-overlay hidden">
+        <div class="settings-dialog palette-dialog" role="dialog" aria-modal="true" aria-labelledby="palette-title">
+          <div class="palette-header">
+            <span id="palette-title" class="settings-title">PALETA DE COMANDOS</span>
+            <button id="btn-palette-close" class="icon-btn" title="Cerrar (Esc)">×</button>
+          </div>
+          <div class="palette-body">
+            <input id="palette-input" class="settings-input palette-input" type="text" placeholder="Buscar acción o comando..." spellcheck="false" autocomplete="off" />
+            <div id="palette-list" class="palette-list" role="listbox" aria-label="Comandos"></div>
+          </div>
+          <div class="settings-footer palette-footer">
+            <span class="settings-note">↑↓ navegar · Enter ejecutar · Esc cerrar</span>
+          </div>
+        </div>
+      </div>
+
       <div id="commands-overlay" class="modal-overlay hidden">
         <div class="settings-dialog commands-dialog" role="dialog" aria-modal="true" aria-labelledby="commands-title">
           <div class="settings-header">
@@ -250,7 +294,10 @@
               <li><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>K</kbd> <span>Eliminar línea</span></li>
               <li><kbd>Ctrl</kbd>+<kbd>Espacio</kbd> <span>Abrir snippets C++</span></li>
               <li><kbd>Tab</kbd> / <kbd>Shift</kbd>+<kbd>Tab</kbd> <span>Campos de snippet</span></li>
+              <li><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd> <span>Paleta de comandos</span></li>
               <li><kbd>F1</kbd> <span>Mostrar / ocultar comandos</span></li>
+              <li><kbd>F5</kbd> <span>Ejecutar tarea por defecto</span></li>
+              <li><kbd>Ctrl</kbd>+<kbd>`</kbd> <span>Mostrar / ocultar salida de build</span></li>
               <li><kbd>F2</kbd> <span>Renombrar archivo/carpeta activo</span></li>
               <li><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>N</kbd> <span>Nueva carpeta</span></li>
               <li><kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>N</kbd> <span>Nuevo archivo</span></li>
@@ -275,6 +322,7 @@
               <button id="cmd-symbols" type="button" class="btn btn-small">Símbolos</button>
               <button id="cmd-rename-symbol" type="button" class="btn btn-small">Renombrar símbolo</button>
               <button id="cmd-code-actions" type="button" class="btn btn-small">Acciones rápidas</button>
+              <button id="cmd-default-task" type="button" class="btn btn-small">Tarea por defecto (F5)</button>
               <button id="cmd-configure" type="button" class="btn btn-small">Configurar tarea</button>
               <button id="cmd-build" type="button" class="btn btn-small">Build</button>
               <button id="cmd-run" type="button" class="btn btn-small">Run</button>
@@ -283,6 +331,7 @@
               <button id="cmd-config" type="button" class="btn btn-small">Config. del proyecto</button>
               <button id="cmd-new-project" type="button" class="btn btn-small">Nuevo proyecto</button>
               <button id="cmd-settings" type="button" class="btn btn-small">Ajustes del editor</button>
+              <button id="cmd-palette" type="button" class="btn btn-small">Paleta de comandos</button>
             </div>
             <div id="commands-status" class="commands-status"></div>
             <div class="commands-section-header">
@@ -431,6 +480,29 @@
             </div>
             <label class="settings-field"><span>Includes (separados por comas)</span><input id="project-includes" class="settings-input" type="text" value="include" spellcheck="false" /></label>
             <label class="settings-field"><span>Flags de compilación (separadas por espacios)</span><input id="project-flags" class="settings-input" type="text" value="-Wall -Wextra" spellcheck="false" /></label>
+            <div class="project-tasks-header profile-header">
+              <span>Perfiles Debug / Release y tarea por defecto</span>
+              <span>Las flags del perfil se añaden a las globales</span>
+            </div>
+            <div class="project-form-grid profile-grid">
+              <label class="settings-field"><span>Perfil activo</span><select id="project-profile" class="settings-select">
+                <option value="Debug" selected>Debug</option><option value="Release">Release</option>
+              </select></label>
+              <label class="settings-field"><span>Tarea por defecto</span><select id="project-default-task" class="settings-select">
+                <option value="configure">Configure</option><option value="build" selected>Build</option>
+                <option value="run">Run</option><option value="test">Test</option>
+              </select></label>
+            </div>
+            <div class="project-form-grid profile-grid">
+              <label class="settings-field"><span>Debug · tipo</span><input id="profile-debug-build-type" class="settings-input" type="text" value="Debug" spellcheck="false" /></label>
+              <label class="settings-field"><span>Debug · flags extra</span><input id="profile-debug-flags" class="settings-input" type="text" placeholder="-g -O0" spellcheck="false" /></label>
+              <label class="settings-field"><span>Debug · directorio build</span><input id="profile-debug-build-dir" class="settings-input" type="text" placeholder="Heredar" spellcheck="false" /></label>
+              <label class="settings-field"><span>Debug · directorio binario</span><input id="profile-debug-binary-dir" class="settings-input" type="text" placeholder="Heredar" spellcheck="false" /></label>
+              <label class="settings-field"><span>Release · tipo</span><input id="profile-release-build-type" class="settings-input" type="text" value="Release" spellcheck="false" /></label>
+              <label class="settings-field"><span>Release · flags extra</span><input id="profile-release-flags" class="settings-input" type="text" placeholder="-O2 -DNDEBUG" spellcheck="false" /></label>
+              <label class="settings-field"><span>Release · directorio build</span><input id="profile-release-build-dir" class="settings-input" type="text" placeholder="Heredar" spellcheck="false" /></label>
+              <label class="settings-field"><span>Release · directorio binario</span><input id="profile-release-binary-dir" class="settings-input" type="text" placeholder="Heredar" spellcheck="false" /></label>
+            </div>
             <div class="project-targets-header">
               <span>Objetivos (targets)</span>
               <button id="btn-add-target" type="button" class="btn btn-small">＋ Añadir objetivo</button>
@@ -467,29 +539,6 @@
         </div>
       </div>
 
-      <div id="build-overlay" class="modal-overlay hidden">
-        <div class="settings-dialog results-dialog build-dialog" role="dialog" aria-modal="true" aria-labelledby="build-title">
-          <div class="settings-header">
-            <span id="build-title" class="settings-title">RUNNER DE TAREAS</span>
-            <button id="btn-build-close" class="icon-btn" title="Cerrar (Esc)">×</button>
-          </div>
-          <div class="results-body">
-            <div id="build-status" class="results-count">Sin ejecutar</div>
-            <pre id="build-output" class="build-output">—</pre>
-          </div>
-          <div class="settings-footer">
-            <span class="settings-note">Requiere un proyecto configurado (.cpp-ide.json / .cpp-ide.toml).</span>
-            <div class="settings-footer-actions">
-              <button id="btn-build-clean" class="btn btn-small">Limpiar</button>
-              <button id="btn-build-configure" class="btn btn-small">Configurar</button>
-              <button id="btn-build-test" class="btn btn-small">Test</button>
-              <button id="btn-build-run" class="btn btn-small">Run</button>
-              <button id="btn-build-compile" class="btn btn-small btn-primary">Build</button>
-              <button id="btn-build-done" class="btn btn-small">Listo</button>
-            </div>
-          </div>
-        </div>
-      </div>
 
       <div id="symbol-rename-overlay" class="modal-overlay hidden">
         <div class="settings-dialog goto-dialog" role="dialog" aria-modal="true" aria-labelledby="symbol-rename-title">

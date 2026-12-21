@@ -1,4 +1,4 @@
-use crate::project_settings::{default_task_command, project_settings_load, BuildResult};
+use crate::project_settings::{default_task_command, effective_settings, project_settings_load, BuildResult, ProjectSettings};
 use serde::Serialize;
 use std::fs;
 use std::io::{BufRead, BufReader, Read};
@@ -21,6 +21,19 @@ fn shell_quote(value: &str) -> String {
     } else {
         format!("'{}'", value.replace('\'', "'\\''"))
     }
+}
+
+/// Expande marcadores simples en comandos personalizados para que sigan siendo sensibles al perfil.
+fn expand_placeholders(template: &str, settings: &ProjectSettings, profile: &str) -> String {
+    template
+        .replace("${PROFILE}", profile)
+        .replace("${BUILD_TYPE}", &settings.build_type)
+        .replace("${BUILD_DIR}", &settings.build_dir)
+        .replace("${BINARY_DIR}", &settings.binary_dir)
+        .replace("${SOURCE_DIR}", &settings.source_dir)
+        .replace("${COMPILER}", &settings.compiler)
+        .replace("${STANDARD}", &settings.standard)
+        .replace("${FLAGS}", &settings.flags.join(" "))
 }
 
 fn shell_command(command: &str) -> (&'static str, Vec<String>) {
@@ -66,7 +79,7 @@ pub fn project_task_run(
     extra_args: Option<Vec<String>>,
 ) -> Result<BuildResult, String> {
     let root_path = Path::new(&root);
-    let settings = project_settings_load(root.clone())?.unwrap_or_default();
+    let settings = effective_settings(&project_settings_load(root.clone())?.unwrap_or_default());
 
     let custom = match task.as_str() {
         "configure" => &settings.tasks.configure.command,
@@ -79,7 +92,7 @@ pub fn project_task_run(
     let mut command = if custom.trim().is_empty() {
         default_task_command(root_path, &settings, &task)?
     } else {
-        custom.trim().to_string()
+        expand_placeholders(custom.trim(), &settings, &settings.profile)
     };
     if let Some(args) = &extra_args {
         if !args.is_empty() {

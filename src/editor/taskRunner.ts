@@ -1,8 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import type { BuildResult } from "./projectSettings";
+import type { BuildResult, TaskId } from "./projectSettings";
 
-export type TaskId = "configure" | "build" | "run" | "test";
+export type { TaskId } from "./projectSettings";
 
 export type TaskOutputEvent = {
   task: string;

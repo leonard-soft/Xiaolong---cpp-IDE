@@ -12,11 +12,30 @@ export type ProjectTarget = {
 /** Comando vacío = modo automático generado desde compilador/flags/targets. */
 export type ProjectTask = { command: string };
 
+export type TaskId = "configure" | "build" | "run" | "test";
+export type ProfileId = "Debug" | "Release";
+
 export type ProjectTasks = {
   configure: ProjectTask;
   build: ProjectTask;
   run: ProjectTask;
   test: ProjectTask;
+  /** Tarea ejecutada por el botón/atajo "tarea por defecto". */
+  default_task: TaskId;
+};
+
+/** Overrides del perfil: campos vacíos = heredar de la configuración base. */
+export type ProjectProfile = {
+  build_type: string;
+  /** Flags adicionales (se suman a las globales). */
+  flags: string[];
+  build_dir: string;
+  binary_dir: string;
+};
+
+export type ProjectProfiles = {
+  debug: ProjectProfile;
+  release: ProjectProfile;
 };
 
 export type ProjectSettings = {
@@ -33,6 +52,8 @@ export type ProjectSettings = {
   export_compile_commands: boolean;
   use_cmake: boolean;
   tasks: ProjectTasks;
+  profile: ProfileId;
+  profiles: ProjectProfiles;
 };
 
 export type BuildResult = { ok: boolean; command: string; output: string };
@@ -64,6 +85,12 @@ export const DEFAULT_PROJECT_SETTINGS: ProjectSettings = {
     build: { command: "" },
     run: { command: "" },
     test: { command: "" },
+    default_task: "build",
+  },
+  profile: "Debug",
+  profiles: {
+    debug: { build_type: "Debug", flags: ["-g", "-O0"], build_dir: "", binary_dir: "" },
+    release: { build_type: "Release", flags: ["-O2", "-DNDEBUG"], build_dir: "", binary_dir: "" },
   },
 };
 
@@ -75,6 +102,11 @@ export async function loadProjectSettings(root: string): Promise<ProjectSettings
       ...DEFAULT_PROJECT_SETTINGS,
       ...settings,
       tasks: { ...DEFAULT_PROJECT_SETTINGS.tasks, ...(settings.tasks ?? {}) },
+      profile: settings.profile === "Release" ? "Release" : "Debug",
+      profiles: {
+        debug: { ...DEFAULT_PROJECT_SETTINGS.profiles.debug, ...(settings.profiles?.debug ?? {}) },
+        release: { ...DEFAULT_PROJECT_SETTINGS.profiles.release, ...(settings.profiles?.release ?? {}) },
+      },
     };
   } catch {
     return null;
@@ -150,6 +182,15 @@ export async function cleanProject(root: string): Promise<BuildResult> {
   } catch (err) {
     return { ok: false, command: "clean", output: String(err) };
   }
+}
+
+/** Lee del backend la tarea por defecto del proyecto (con fallback a build). */
+export async function loadDefaultTask(root: string): Promise<TaskId> {
+  try {
+    const task = await invoke<string>("project_default_task", { root });
+    if (task === "configure" || task === "build" || task === "run" || task === "test") return task;
+  } catch { /* usa el fallback */ }
+  return "build";
 }
 
 /** Convierte una lista separada por comas, espacios o saltos de línea en array. */

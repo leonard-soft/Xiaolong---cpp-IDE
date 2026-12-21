@@ -14,6 +14,12 @@ fn default_build_dir() -> String { "build".to_string() }
 fn default_binary_dir() -> String { "bin".to_string() }
 fn default_build_type() -> String { "Debug".to_string() }
 fn default_target_kind() -> String { "executable".to_string() }
+fn default_profile_name() -> String { "Debug".to_string() }
+fn default_task_id() -> String { "build".to_string() }
+fn default_debug_build_type() -> String { "Debug".to_string() }
+fn default_release_build_type() -> String { "Release".to_string() }
+fn default_debug_flags() -> Vec<String> { vec!["-g".to_string(), "-O0".to_string()] }
+fn default_release_flags() -> Vec<String> { vec!["-O2".to_string(), "-DNDEBUG".to_string()] }
 
 /// Comando configurable de una tarea. `command` vacío significa "generar automáticamente".
 #[derive(Clone, Serialize, Deserialize, Debug, Default)]
@@ -22,7 +28,7 @@ pub struct ProjectTask {
     pub command: String,
 }
 
-#[derive(Clone, Serialize, Deserialize, Debug, Default)]
+#[derive(Clone, Serialize, Deserialize, Debug)]
 pub struct ProjectTasks {
     #[serde(default)]
     pub configure: ProjectTask,
@@ -32,6 +38,66 @@ pub struct ProjectTasks {
     pub run: ProjectTask,
     #[serde(default)]
     pub test: ProjectTask,
+    /// Tarea ejecutada por el botón/atajo "tarea por defecto".
+    #[serde(default = "default_task_id")]
+    pub default_task: String,
+}
+
+impl Default for ProjectTasks {
+    fn default() -> Self {
+        Self {
+            configure: ProjectTask::default(),
+            build: ProjectTask::default(),
+            run: ProjectTask::default(),
+            test: ProjectTask::default(),
+            default_task: default_task_id(),
+        }
+    }
+}
+
+/// Overrides de un perfil. Los campos vacíos se heredan de la configuración base.
+#[derive(Clone, Serialize, Deserialize, Debug, Default)]
+pub struct ProjectProfile {
+    #[serde(default)]
+    pub build_type: String,
+    #[serde(default)]
+    pub flags: Vec<String>,
+    #[serde(default)]
+    pub build_dir: String,
+    #[serde(default)]
+    pub binary_dir: String,
+}
+
+#[derive(Clone, Serialize, Deserialize, Debug)]
+pub struct ProjectProfiles {
+    #[serde(default = "default_debug_profile")]
+    pub debug: ProjectProfile,
+    #[serde(default = "default_release_profile")]
+    pub release: ProjectProfile,
+}
+
+fn default_debug_profile() -> ProjectProfile {
+    ProjectProfile {
+        build_type: default_debug_build_type(),
+        flags: default_debug_flags(),
+        build_dir: String::new(),
+        binary_dir: String::new(),
+    }
+}
+
+fn default_release_profile() -> ProjectProfile {
+    ProjectProfile {
+        build_type: default_release_build_type(),
+        flags: default_release_flags(),
+        build_dir: String::new(),
+        binary_dir: String::new(),
+    }
+}
+
+impl Default for ProjectProfiles {
+    fn default() -> Self {
+        Self { debug: default_debug_profile(), release: default_release_profile() }
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize, Debug)]
@@ -74,6 +140,11 @@ pub struct ProjectSettings {
     pub use_cmake: bool,
     #[serde(default)]
     pub tasks: ProjectTasks,
+    /// Perfil activo: "Debug" o "Release" (case-insensitive).
+    #[serde(default = "default_profile_name")]
+    pub profile: String,
+    #[serde(default)]
+    pub profiles: ProjectProfiles,
 }
 
 impl Default for ProjectSettings {
@@ -92,9 +163,44 @@ impl Default for ProjectSettings {
             export_compile_commands: true,
             use_cmake: false,
             tasks: ProjectTasks::default(),
+            profile: default_profile_name(),
+            profiles: ProjectProfiles::default(),
         }
     }
 }
+
+/// Devuelve una copia de la configuración con los overrides del perfil activo aplicados.
+/// Las flags del perfil se añaden a las globales; las rutas vacías se heredan.
+pub fn effective_settings(settings: &ProjectSettings) -> ProjectSettings {
+    let mut out = settings.clone();
+    let release = settings.profile.eq_ignore_ascii_case("release");
+    let profile = if release { &settings.profiles.release } else { &settings.profiles.debug };
+
+    if !profile.build_type.trim().is_empty() {
+        out.build_type = profile.build_type.trim().to_string();
+    }
+    for flag in &profile.flags {
+        if !out.flags.contains(flag) { out.flags.push(flag.clone()); }
+    }
+    if !profile.build_dir.trim().is_empty() {
+        out.build_dir = profile.build_dir.trim().to_string();
+    }
+    if !profile.binary_dir.trim().is_empty() {
+        out.binary_dir = profile.binary_dir.trim().to_string();
+    }
+    out
+}
+
+/// Tarea por defecto configurada (con fallback a build).
+pub fn default_task(settings: &ProjectSettings) -> String {
+    let task = settings.tasks.default_task.trim();
+    if ["configure", "build", "run", "test"].iter().any(|t| t.eq_ignore_ascii_case(task)) {
+        task.to_ascii_lowercase()
+    } else {
+        default_task_id()
+    }
+}
+
 
 #[derive(Clone, Serialize, Debug)]
 pub struct BuildResult {
@@ -339,7 +445,7 @@ fn run_command(mut cmd: Command, label: String) -> Result<BuildResult, String> {
 #[tauri::command]
 pub fn project_build(root: String, target_name: Option<String>) -> Result<BuildResult, String> {
     let root_path = Path::new(&root);
-    let settings = project_settings_load(root.clone())?.unwrap_or_default();
+    let settings = effective_settings(&project_settings_load(root.clone())?.unwrap_or_default());
     let targets: Vec<ProjectTarget> = effective_targets(&settings)
         .into_iter()
         .filter(|t| target_name.as_deref().map_or(true, |n| n == t.name))
@@ -425,7 +531,7 @@ fn find_binary(root: &Path, settings: &ProjectSettings, target: &ProjectTarget) 
 #[tauri::command]
 pub fn project_run(root: String, args: Option<Vec<String>>, target_name: Option<String>) -> Result<BuildResult, String> {
     let root_path = Path::new(&root);
-    let settings = project_settings_load(root.clone())?.unwrap_or_default();
+    let settings = effective_settings(&project_settings_load(root.clone())?.unwrap_or_default());
     let target = effective_targets(&settings)
         .into_iter()
         .find(|t| target_name.as_deref().map_or(true, |n| n == t.name))
@@ -443,7 +549,7 @@ pub fn project_run(root: String, args: Option<Vec<String>>, target_name: Option<
 #[tauri::command]
 pub fn project_clean(root: String) -> Result<BuildResult, String> {
     let root_path = Path::new(&root);
-    let settings = project_settings_load(root.clone())?.unwrap_or_default();
+    let settings = effective_settings(&project_settings_load(root.clone())?.unwrap_or_default());
     let build_dir = root_path.join(&settings.build_dir);
     let binary_dir = root_path.join(&settings.binary_dir);
     let mut removed: Vec<String> = Vec::new();
@@ -510,6 +616,7 @@ pub fn project_create_cmake(root: String, settings: ProjectSettings, format: Str
     let mut settings = settings;
     settings.use_cmake = true;
     if settings.name.trim().is_empty() { settings.name = default_name(); }
+    let effective = effective_settings(&settings);
     if settings.targets.is_empty() {
         settings.targets.push(ProjectTarget {
             name: settings.name.clone(),
@@ -520,14 +627,14 @@ pub fn project_create_cmake(root: String, settings: ProjectSettings, format: Str
     }
 
     let cmake_path = root_path.join("CMakeLists.txt");
-    let targets = effective_targets(&settings);
-    fs::write(&cmake_path, cmake_lists(&settings, &targets))
+    let targets = effective_targets(&effective);
+    fs::write(&cmake_path, cmake_lists(&effective, &targets))
         .map_err(|e| format!("No se pudo crear CMakeLists.txt: {}", e))?;
 
     if extras.iter().any(|e| e.as_str() == "clangd") {
         let path = root_path.join(".clangd");
         if !path.exists() {
-            let text = format!("CompileFlags:\n  CompilationDatabase: {}\n", settings.build_dir);
+            let text = format!("CompileFlags:\n  CompilationDatabase: {}\n", effective.build_dir);
             fs::write(path, text).map_err(|e| e.to_string())?;
         }
     }
@@ -541,7 +648,7 @@ pub fn project_create_cmake(root: String, settings: ProjectSettings, format: Str
     if extras.iter().any(|e| e.as_str() == "gitignore") {
         let path = root_path.join(".gitignore");
         let mut text = fs::read_to_string(&path).unwrap_or_default();
-        for dir in [&settings.build_dir, &settings.binary_dir] {
+        for dir in [&effective.build_dir, &effective.binary_dir] {
             let line = format!("{}/", dir.trim_end_matches('/'));
             if !text.lines().any(|l| l.trim() == line) {
                 if !text.is_empty() && !text.ends_with('\n') { text.push('\n'); }
@@ -565,7 +672,7 @@ pub fn project_cmake_status(root: String) -> Result<CmakeStatus, String> {
         return Ok(CmakeStatus { exists: false, needs_update: false, reasons: Vec::new(), generated: String::new() });
     }
     let current = fs::read_to_string(&path).map_err(|e| e.to_string())?;
-    let settings = project_settings_load(root)?.unwrap_or_default();
+    let settings = effective_settings(&project_settings_load(root)?.unwrap_or_default());
     let generated = cmake_lists(&settings, &effective_targets(&settings));
     let standard = settings.standard.replace("c++", "");
     let mut reasons: Vec<String> = Vec::new();
@@ -627,14 +734,15 @@ pub fn project_reconfigure_cmake(
             output: String::new(),
         });
     }
+    let effective = effective_settings(&settings);
 
     let path = root_path.join("CMakeLists.txt");
     if path.is_file() {
         let backup = root_path.join("CMakeLists.txt.bak");
         fs::copy(&path, &backup).map_err(|e| format!("No se pudo hacer copia de seguridad: {}", e))?;
     }
-    let targets = effective_targets(&settings);
-    fs::write(&path, cmake_lists(&settings, &targets))
+    let targets = effective_targets(&effective);
+    fs::write(&path, cmake_lists(&effective, &targets))
         .map_err(|e| format!("No se pudo reconfigurar CMakeLists.txt: {}", e))?;
     project_settings_save(root, settings, format)?;
     Ok(path.to_string_lossy().replace('\\', "/"))
@@ -678,4 +786,11 @@ pub fn project_new(
     }
     project_create_cmake(root.to_string_lossy().to_string(), settings, format, extras)?;
     Ok(root.to_string_lossy().replace('\\', "/"))
+}
+
+/// Devuelve la tarea por defecto configurada para el proyecto.
+#[tauri::command]
+pub fn project_default_task(root: String) -> Result<String, String> {
+    let settings = project_settings_load(root)?.unwrap_or_default();
+    Ok(default_task(&settings))
 }

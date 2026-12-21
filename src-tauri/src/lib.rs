@@ -30,6 +30,7 @@ pub fn run() {
             project_settings::project_cmake_status,
             project_settings::project_reconfigure_cmake,
             project_settings::project_new,
+            project_settings::project_default_task,
             task_runner::project_task_run,
             lsp::lsp_start,
             lsp::lsp_stop,

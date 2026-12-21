@@ -17,10 +17,11 @@ import { clearInlayHints, inlayHintsField, setInlayHints } from "./editor/inlayH
 import { detectProjectConfig, PROJECT_CONFIG_KINDS, renderProjectConfig } from "./editor/projectConfig";
 import {
   cleanProject, cmakeStatus, createCmakeProject, DEFAULT_PROJECT_SETTINGS, formatList,
-  loadProjectSettings, newProject, reconfigureCmake, saveProjectSettings, splitList,
-  type ConfigFormat, type ProjectSettings, type ProjectTargetKind,
+  loadDefaultTask, loadProjectSettings, newProject, reconfigureCmake, saveProjectSettings, splitList,
+  type ConfigFormat, type ProfileId, type ProjectProfile, type ProjectSettings, type ProjectTargetKind,
 } from "./editor/projectSettings";
 import { onTaskOutput, runTask, type TaskId, type TaskOutputEvent } from "./editor/taskRunner";
+import { ProblemCollector, resolveProblemPath, type Problem } from "./editor/problemMatchers";
 import { renderOutline, renderSymbolSearchResults, type SymbolTarget } from "./editor/symbols";
 import { basename, createFile, createFolder, dirname, extname, fileIcon, isTextLike, languageNameForPath, listDir, pathFromUri, pickFolder, readFile, removePath, renamePath, writeFile, type FsEntry } from "./editor/workspace";
 import type { EditorSettings, FindMatch } from "./editor/types";
@@ -33,6 +34,14 @@ type OpenFile = {
   content: string;
   savedContent: string;
   scrollTop: number;
+};
+
+type PaletteCommand = {
+  id: string;
+  label: string;
+  category: string;
+  shortcut?: string;
+  run: () => void;
 };
 
 class EditorApp {
@@ -109,6 +118,9 @@ class EditorApp {
   private configSummary = "CFG: —";
   private taskUnlisten: (() => void) | null = null;
   private currentTask: TaskId | null = null;
+  private taskRunning = false;
+  private problems = new ProblemCollector();
+  private problemsVisible = false;
 
   constructor() {
     this.settings = loadSettings();
@@ -240,6 +252,7 @@ class EditorApp {
     this.renderTabs();
     this.renderEmptyEditorState();
     this.setStatus("Listo · abre una carpeta para empezar");
+    this.syncTaskInputsFromSettings();
   }
 
   private mustGet<T extends Element>(selector: string): T {
@@ -539,7 +552,7 @@ class EditorApp {
       },
     );
     const summary = this.projectConfiguration
-      ? `${this.projectConfiguration.compiler} · ${this.projectConfiguration.standard} · ${this.projectConfiguration.targets.length} target(s)`
+      ? `${this.projectConfiguration.compiler} · ${this.projectConfiguration.standard} · ${this.projectConfiguration.profile} · default:${this.projectConfiguration.tasks.default_task} · ${this.projectConfiguration.targets.length} target(s)`
       : "Sin .cpp-ide.json/.toml";
     this.configSummary = `CFG: ${entries.length}/${PROJECT_CONFIG_KINDS.length} · ${summary}`;
     this.renderCommandsStatus();
@@ -781,6 +794,216 @@ class EditorApp {
   }
 
   // -------------------------
+  // Command palette
+  // -------------------------
+
+  private paletteCommands: PaletteCommand[] = [];
+  private paletteFiltered: PaletteCommand[] = [];
+  private paletteIndex = 0;
+
+  private buildPaletteCommands(): PaletteCommand[] {
+    const cmds: PaletteCommand[] = [
+      { id: "open-folder", label: "Abrir carpeta", category: "Proyecto", run: () => void this.openFolder() },
+      { id: "new-project", label: "Nuevo proyecto C++", category: "Proyecto", run: () => this.openNewProjectDialog() },
+      { id: "save", label: "Guardar archivo", category: "Archivo", shortcut: "Ctrl+S", run: () => void this.saveActiveFile() },
+      { id: "reload", label: "Recargar archivo desde disco", category: "Archivo", run: () => void this.reloadActiveFile() },
+      { id: "new-file", label: "Nuevo archivo", category: "Archivo", shortcut: "Ctrl+Alt+N", run: () => this.openNewItemDialog("file") },
+      { id: "new-folder", label: "Nueva carpeta", category: "Archivo", shortcut: "Ctrl+Shift+N", run: () => this.openNewItemDialog("folder") },
+      { id: "rename-file", label: "Renombrar archivo/carpeta activo", category: "Archivo", shortcut: "F2", run: () => this.openRenameDialog() },
+
+      { id: "find", label: "Buscar en archivo", category: "Editor", shortcut: "Ctrl+F", run: () => this.openFindBar(false) },
+      { id: "replace", label: "Buscar y reemplazar", category: "Editor", shortcut: "Ctrl+H", run: () => this.openFindBar(true) },
+      { id: "goto-line", label: "Ir a línea", category: "Editor", shortcut: "Ctrl+G", run: () => { /* handled by command dispatch in CM; focus hint */ this.setStatus("Usa Ctrl+G en el editor"); this.view.focus(); } },
+      { id: "fold-all", label: "Plegar todo", category: "Editor", shortcut: "Ctrl+Alt+[", run: () => { foldAll(this.view); this.setStatus("Todos los bloques plegados"); } },
+      { id: "unfold-all", label: "Desplegar todo", category: "Editor", shortcut: "Ctrl+Alt+]", run: () => { unfoldAll(this.view); this.setStatus("Todos los bloques desplegados"); } },
+
+      { id: "lsp-definition", label: "Ir a definición", category: "LSP", shortcut: "F12", run: () => void this.lspGoTo("definition") },
+      { id: "lsp-declaration", label: "Ir a declaración", category: "LSP", shortcut: "Ctrl+Shift+F12", run: () => void this.lspGoTo("declaration") },
+      { id: "lsp-implementation", label: "Ver implementaciones", category: "LSP", shortcut: "Alt+F12", run: () => void this.showImplementations() },
+      { id: "lsp-references", label: "Ver referencias", category: "LSP", shortcut: "Shift+F12", run: () => void this.showReferences() },
+      { id: "lsp-symbols", label: "Buscar símbolos (workspace)", category: "LSP", shortcut: "Ctrl+T", run: () => this.openSymbolSearch() },
+      { id: "lsp-rename-symbol", label: "Renombrar símbolo", category: "LSP", shortcut: "Ctrl+Shift+R", run: () => void this.openSymbolRenameDialog() },
+      { id: "lsp-code-actions", label: "Acciones rápidas / fixes", category: "LSP", shortcut: "Ctrl+.", run: () => void this.openCodeActions() },
+      { id: "refresh-outline", label: "Actualizar outline", category: "LSP", run: () => { void this.refreshOutline().then(() => this.setStatus("Outline actualizado")); } },
+
+      { id: "task-default", label: "Ejecutar tarea por defecto", category: "Tareas", shortcut: "F5", run: () => void this.runDefaultTask() },
+      { id: "task-configure", label: "Ejecutar tarea: Configure", category: "Tareas", run: () => void this.openBuildPanel("configure") },
+      { id: "task-build", label: "Ejecutar tarea: Build", category: "Tareas", run: () => void this.openBuildPanel("build") },
+      { id: "task-run", label: "Ejecutar tarea: Run", category: "Tareas", run: () => void this.openBuildPanel("run") },
+      { id: "task-test", label: "Ejecutar tarea: Test", category: "Tareas", run: () => void this.openBuildPanel("test") },
+      { id: "task-clean", label: "Limpiar artefactos", category: "Tareas", run: () => void this.cleanWorkspace() },
+      { id: "toggle-build-panel", label: "Mostrar / ocultar panel de salida", category: "Tareas", shortcut: "Ctrl+`", run: () => this.toggleBuildPanel() },
+      { id: "project-config", label: "Configurar proyecto", category: "Proyecto", run: () => this.openProjectConfigDialog() },
+      { id: "refresh-config", label: "Refrescar configuración del proyecto", category: "Proyecto", run: () => void this.refreshProjectConfig() },
+
+      { id: "open-settings", label: "Abrir ajustes del editor", category: "Vista", run: () => this.openSettings() },
+      { id: "open-commands", label: "Abrir panel de comandos y atajos", category: "Vista", shortcut: "F1", run: () => this.openCommands() },
+      { id: "open-palette", label: "Abrir paleta de comandos", category: "Vista", shortcut: "Ctrl+Shift+P", run: () => this.openPalette() },
+      { id: "toggle-minimap", label: `${this.settings.minimap ? "Ocultar" : "Mostrar"} minimapa`, category: "Vista", run: () => { this.settings.minimap = !this.settings.minimap; this.applySettings(this.settings.minimap ? "Minimapa activado" : "Minimapa desactivado"); } },
+      { id: "toggle-sticky", label: `${this.settings.stickyScroll ? "Desactivar" : "Activar"} sticky scroll`, category: "Vista", run: () => { this.settings.stickyScroll = !this.settings.stickyScroll; this.applySettings(this.settings.stickyScroll ? "Sticky scroll activado" : "Sticky scroll desactivado"); } },
+      { id: "toggle-inlay", label: `${this.settings.inlayHints ? "Desactivar" : "Activar"} inlay hints`, category: "Vista", run: () => { this.settings.inlayHints = !this.settings.inlayHints; this.applySettings(this.settings.inlayHints ? "Inlay hints activados" : "Inlay hints desactivados"); } },
+    ];
+    return cmds;
+  }
+
+  /** Fuzzy match con score simple (subsecuencia + bonus por prefijo/contiguidad/word-boundary). */
+  private fuzzyScore(query: string, target: string): { score: number; indices: number[] } | null {
+    const q = query.toLowerCase().trim();
+    const t = target.toLowerCase();
+    if (!q) return { score: 0, indices: [] };
+    // Match subsequence
+    const indices: number[] = [];
+    let ti = 0;
+    for (let qi = 0; qi < q.length; qi++) {
+      const ch = q[qi]!;
+      let found = -1;
+      while (ti < t.length) {
+        if (t[ti] === ch) { found = ti; ti++; break; }
+        ti++;
+      }
+      if (found === -1) return null;
+      indices.push(found);
+    }
+    // Score
+    let score = 100;
+    // prefer earlier start
+    score -= (indices[0] ?? 0) * 2;
+    // contiguity bonus
+    for (let i = 1; i < indices.length; i++) {
+      const gap = (indices[i]! - indices[i - 1]!);
+      if (gap === 1) score += 8;
+      else score -= Math.min(gap, 5);
+      // word boundary bonus
+      const idx = indices[i]!;
+      const prev = t[idx - 1];
+      if (idx === 0 || prev === " " || prev === ":" || prev === "/" || prev === "-" || prev === "_") score += 6;
+    }
+    // prefix bonus
+    if (indices[0] === 0) score += 12;
+    // shorter target slight bonus
+    score -= Math.max(0, t.length - q.length) * 0.1;
+    return { score, indices };
+  }
+
+  private openPalette(): void {
+    this.closeCommands();
+    this.settingsOverlay.classList.add("hidden");
+    const overlay = this.mustGet<HTMLElement>("#palette-overlay");
+    const input = this.mustGet<HTMLInputElement>("#palette-input");
+    this.paletteCommands = this.buildPaletteCommands();
+    input.value = "";
+    overlay.classList.remove("hidden");
+    this.paletteIndex = 0;
+    this.filterPalette("");
+    input.focus();
+  }
+
+  private closePalette(): void {
+    const overlay = this.mustGet<HTMLElement>("#palette-overlay");
+    if (overlay.classList.contains("hidden")) return;
+    overlay.classList.add("hidden");
+    this.view.focus();
+  }
+
+  private filterPalette(query: string): void {
+    const scored: Array<{ cmd: PaletteCommand; score: number; indices: number[] }> = [];
+    for (const cmd of this.paletteCommands) {
+      const hay = `${cmd.label} ${cmd.category} ${cmd.shortcut ?? ""}`;
+      const m = this.fuzzyScore(query, hay);
+      if (m) scored.push({ cmd, score: m.score, indices: this.fuzzyScore(query, cmd.label)?.indices ?? [] });
+    }
+    scored.sort((a, b) => b.score - a.score || a.cmd.label.localeCompare(b.cmd.label));
+    this.paletteFiltered = scored.map((s) => s.cmd);
+    // store indices for rendering by attaching a weak map-like side channel: recompute per item
+    this.paletteIndex = Math.min(this.paletteIndex, Math.max(0, this.paletteFiltered.length - 1));
+    if (this.paletteFiltered.length === 0) this.paletteIndex = 0;
+    this.renderPaletteList(query);
+  }
+
+  private renderPaletteLabel(label: string, query: string): HTMLElement {
+    const span = document.createElement("span");
+    span.className = "palette-item-label";
+    const m = this.fuzzyScore(query, label);
+    if (!m || m.indices.length === 0 || !query.trim()) { span.textContent = label; return span; }
+    const idxSet = new Set(m.indices);
+    let i = 0;
+    while (i < label.length) {
+      const isMatch = idxSet.has(i);
+      let j = i + 1;
+      while (j < label.length && idxSet.has(j) === isMatch) j++;
+      const chunk = label.slice(i, j);
+      if (isMatch) {
+        const mark = document.createElement("span");
+        mark.className = "palette-match";
+        mark.textContent = chunk;
+        span.appendChild(mark);
+      } else {
+        span.appendChild(document.createTextNode(chunk));
+      }
+      i = j;
+    }
+    return span;
+  }
+
+  private renderPaletteList(query: string): void {
+    const list = this.mustGet<HTMLElement>("#palette-list");
+    list.innerHTML = "";
+    if (this.paletteFiltered.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "palette-empty";
+      empty.textContent = "No hay comandos que coincidan.";
+      list.appendChild(empty);
+      return;
+    }
+    this.paletteFiltered.forEach((cmd, i) => {
+      const row = document.createElement("div");
+      row.className = `palette-item ${i === this.paletteIndex ? "is-active" : ""}`;
+      row.setAttribute("role", "option");
+      row.setAttribute("aria-selected", i === this.paletteIndex ? "true" : "false");
+      row.dataset.index = String(i);
+
+      const main = document.createElement("div");
+      main.className = "palette-item-main";
+      const cat = document.createElement("span");
+      cat.className = "palette-item-category";
+      cat.textContent = cmd.category;
+      main.append(cat, this.renderPaletteLabel(cmd.label, query));
+
+      const shortcut = document.createElement("span");
+      shortcut.className = "palette-item-shortcut";
+      shortcut.textContent = cmd.shortcut ?? "";
+
+      row.append(main, shortcut);
+      row.addEventListener("mousedown", (e) => { e.preventDefault(); this.executePaletteIndex(i); });
+      row.addEventListener("mousemove", () => {
+        if (this.paletteIndex !== i) { this.paletteIndex = i; this.renderPaletteList(this.mustGet<HTMLInputElement>("#palette-input").value); }
+      });
+      list.appendChild(row);
+    });
+    this.ensurePaletteVisible();
+  }
+
+  private ensurePaletteVisible(): void {
+    const list = this.mustGet<HTMLElement>("#palette-list");
+    const active = list.querySelector<HTMLElement>(".palette-item.is-active");
+    if (active) active.scrollIntoView({ block: "nearest" });
+  }
+
+  private movePalette(delta: number): void {
+    if (this.paletteFiltered.length === 0) return;
+    const len = this.paletteFiltered.length;
+    this.paletteIndex = (this.paletteIndex + delta + len) % len;
+    this.renderPaletteList(this.mustGet<HTMLInputElement>("#palette-input").value);
+  }
+
+  private executePaletteIndex(index: number): void {
+    const cmd = this.paletteFiltered[index];
+    if (!cmd) return;
+    this.closePalette();
+    cmd.run();
+  }
+
+  // -------------------------
   // Editor settings
   // -------------------------
 
@@ -921,6 +1144,7 @@ class EditorApp {
     on("#cmd-symbols", () => { this.closeCommands(); this.openSymbolSearch(); });
     on("#cmd-rename-symbol", () => { this.closeCommands(); void this.openSymbolRenameDialog(); });
     on("#cmd-code-actions", () => { this.closeCommands(); void this.openCodeActions(); });
+    on("#cmd-default-task", () => { this.closeCommands(); void this.runDefaultTask(); });
     on("#cmd-configure", () => { this.closeCommands(); void this.openBuildPanel("configure"); });
     on("#cmd-build", () => { this.closeCommands(); void this.openBuildPanel("build"); });
     on("#cmd-run", () => { this.closeCommands(); void this.openBuildPanel("run"); });
@@ -945,6 +1169,21 @@ class EditorApp {
     this.mustGet<HTMLButtonElement>("#btn-commands-close").addEventListener("click", () => this.closeCommands());
     this.commandsDoneBtn.addEventListener("click", () => this.closeCommands());
     this.commandsOverlay.addEventListener("mousedown", (e) => { if (e.target === this.commandsOverlay) this.closeCommands(); });
+    on("#cmd-palette", () => { this.closeCommands(); this.openPalette(); });
+
+    // Command palette
+    this.mustGet<HTMLButtonElement>("#btn-palette-close").addEventListener("click", () => this.closePalette());
+    this.mustGet<HTMLElement>("#palette-overlay").addEventListener("mousedown", (e) => {
+      if (e.target === this.mustGet<HTMLElement>("#palette-overlay")) this.closePalette();
+    });
+    const paletteInput = this.mustGet<HTMLInputElement>("#palette-input");
+    paletteInput.addEventListener("input", () => { this.paletteIndex = 0; this.filterPalette(paletteInput.value); });
+    paletteInput.addEventListener("keydown", (e) => {
+      if (e.key === "ArrowDown") { e.preventDefault(); this.movePalette(1); }
+      else if (e.key === "ArrowUp") { e.preventDefault(); this.movePalette(-1); }
+      else if (e.key === "Enter") { e.preventDefault(); this.executePaletteIndex(this.paletteIndex); }
+      else if (e.key === "Escape") { e.preventDefault(); this.closePalette(); }
+    });
 
     this.tabSizeSelect.addEventListener("change", () => { const v = Number(this.tabSizeSelect.value); if (!ALLOWED_TAB_SIZES.some((s) => s === v)) return; this.settings.tabSize = v; this.applySettings(`Tamaño de tabulación: ${v}`); });
     this.indentStyleSelect.addEventListener("change", () => { this.settings.indentStyle = this.indentStyleSelect.value === "tabs" ? "tabs" : "spaces"; this.applySettings(this.settings.indentStyle === "tabs" ? "Indentación con tabulaciones" : "Indentación con espacios"); });
@@ -958,6 +1197,18 @@ class EditorApp {
     this.stickyScrollCheckbox.addEventListener("change", () => { this.settings.stickyScroll = this.stickyScrollCheckbox.checked; this.applySettings(this.settings.stickyScroll ? "Sticky scroll activado" : "Sticky scroll desactivado"); });
     this.minimapCheckbox.addEventListener("change", () => { this.settings.minimap = this.minimapCheckbox.checked; this.applySettings(this.settings.minimap ? "Minimapa activado" : "Minimapa desactivado"); });
     this.inlayHintsCheckbox.addEventListener("change", () => { this.settings.inlayHints = this.inlayHintsCheckbox.checked; this.applySettings(this.settings.inlayHints ? "Inlay hints activados" : "Inlay hints desactivados"); });
+
+    // Build / tasks panel
+    on("#btn-toggle-build", () => this.toggleBuildPanel());
+    on("#btn-build-default", () => void this.runDefaultTask());
+    on("#btn-build-configure", () => void this.executeTask("configure"));
+    on("#btn-build-compile", () => void this.executeTask("build"));
+    on("#btn-build-run", () => void this.executeTask("run"));
+    on("#btn-build-test", () => void this.executeTask("test"));
+    on("#btn-build-clean", () => void this.cleanWorkspace());
+    on("#btn-build-stop-clear", () => this.clearBuildOutput());
+    on("#btn-build-close", () => this.hideBuildPanel());
+    on("#btn-problems-toggle", () => this.toggleProblemsPanel());
 
     // Find / Replace
     this.mustGet<HTMLButtonElement>("#btn-find").addEventListener("click", () => this.openFindBar(false));
@@ -991,10 +1242,12 @@ class EditorApp {
   private handleGlobalKeydown(event: KeyboardEvent): void {
     const settingsOpen = !this.settingsOverlay.classList.contains("hidden");
     const commandsOpen = !this.commandsOverlay.classList.contains("hidden");
+    const paletteOpen = !this.mustGet<HTMLElement>("#palette-overlay").classList.contains("hidden");
     if (event.key === "Escape") {
+      if (paletteOpen) { event.preventDefault(); this.closePalette(); return; }
       if (settingsOpen) { event.preventDefault(); this.closeSettings(); return; }
       if (commandsOpen) { event.preventDefault(); this.closeCommands(); return; }
-      for (const selector of ["#new-project-overlay", "#project-config-overlay", "#build-overlay"]) {
+      for (const selector of ["#new-project-overlay", "#project-config-overlay"]) {
         const overlay = document.querySelector<HTMLElement>(selector);
         if (overlay && !overlay.classList.contains("hidden")) {
           event.preventDefault();
@@ -1004,13 +1257,21 @@ class EditorApp {
         }
       }
     }
+    const mod = event.ctrlKey || event.metaKey;
+    if (mod && event.shiftKey && event.key.toLowerCase() === "p") {
+      event.preventDefault();
+      if (paletteOpen) this.closePalette(); else this.openPalette();
+      return;
+    }
     if (event.key === "F1") { event.preventDefault(); if (commandsOpen) this.closeCommands(); else this.openCommands(); return; }
-    if (settingsOpen || commandsOpen) return;
-    const modalOpen = ["#rename-overlay", "#new-item-overlay", "#lsp-results-overlay", "#symbol-search-overlay", "#symbol-rename-overlay", "#code-actions-overlay", "#new-project-overlay", "#project-config-overlay", "#build-overlay"].some((sel) => {
+    if (mod && !event.shiftKey && event.key === "`") { event.preventDefault(); this.toggleBuildPanel(); return; }
+    if (settingsOpen || commandsOpen || paletteOpen) return;
+    const modalOpen = ["#rename-overlay", "#new-item-overlay", "#lsp-results-overlay", "#symbol-search-overlay", "#symbol-rename-overlay", "#code-actions-overlay", "#new-project-overlay", "#project-config-overlay"].some((sel) => {
       const el = document.querySelector(sel);
       return !!el && !el.classList.contains("hidden");
     });
     if (modalOpen) return;
+    if (event.key === "F5") { event.preventDefault(); void this.runDefaultTask(); return; }
     if (event.key === "F12") {
       event.preventDefault();
       if (event.shiftKey && (event.ctrlKey || event.metaKey)) void this.lspGoTo("declaration");
@@ -1033,7 +1294,6 @@ class EditorApp {
       }
       return;
     }
-    const mod = event.ctrlKey || event.metaKey;
     if (!mod) return;
     const key = event.key.toLowerCase();
     if (key === "f") { event.preventDefault(); this.openFindBar(false); }
@@ -1413,6 +1673,17 @@ class EditorApp {
     set("#task-build-command", settings.tasks.build.command);
     set("#task-run-command", settings.tasks.run.command);
     set("#task-test-command", settings.tasks.test.command);
+    set("#project-profile", settings.profile);
+    set("#project-default-task", settings.tasks.default_task);
+    const setProfile = (id: string, value: string) => set(id, value);
+    setProfile("#profile-debug-build-type", settings.profiles.debug.build_type);
+    setProfile("#profile-debug-flags", formatList(settings.profiles.debug.flags));
+    setProfile("#profile-debug-build-dir", settings.profiles.debug.build_dir);
+    setProfile("#profile-debug-binary-dir", settings.profiles.debug.binary_dir);
+    setProfile("#profile-release-build-type", settings.profiles.release.build_type);
+    setProfile("#profile-release-flags", formatList(settings.profiles.release.flags));
+    setProfile("#profile-release-build-dir", settings.profiles.release.build_dir);
+    setProfile("#profile-release-binary-dir", settings.profiles.release.binary_dir);
     this.mustGet<HTMLInputElement>("#project-export-cc").checked = settings.export_compile_commands;
     this.mustGet<HTMLInputElement>("#project-extra-clangd").checked = true;
     this.mustGet<HTMLInputElement>("#project-extra-format").checked = true;
@@ -1425,6 +1696,12 @@ class EditorApp {
     const overlay = this.mustGet<HTMLElement>("#project-config-overlay");
     overlay.classList.remove("hidden");
 
+    const readProfile = (prefix: string): ProjectProfile => ({
+      build_type: this.mustGet<HTMLInputElement>(`${prefix}-build-type`).value.trim(),
+      flags: splitList(this.mustGet<HTMLInputElement>(`${prefix}-flags`).value),
+      build_dir: this.mustGet<HTMLInputElement>(`${prefix}-build-dir`).value.trim(),
+      binary_dir: this.mustGet<HTMLInputElement>(`${prefix}-binary-dir`).value.trim(),
+    });
     const collect = (): ProjectSettings => {
       const get = (selector: string): string => this.mustGet<HTMLInputElement | HTMLSelectElement>(selector).value.trim();
       const name = get("#project-name") || defaultName;
@@ -1446,6 +1723,12 @@ class EditorApp {
           build: { command: get("#task-build-command") },
           run: { command: get("#task-run-command") },
           test: { command: get("#task-test-command") },
+          default_task: (get("#project-default-task") || "build") as ProjectSettings["tasks"]["default_task"],
+        },
+        profile: (get("#project-profile") || "Debug") as ProfileId,
+        profiles: {
+          debug: readProfile("#profile-debug"),
+          release: readProfile("#profile-release"),
         },
       };
     };
@@ -1513,52 +1796,65 @@ class EditorApp {
 
   private async openBuildPanel(action?: TaskId | "clean"): Promise<void> {
     if (!this.workspaceRoot) { this.setStatus("Abre una carpeta configurada para compilar"); return; }
-    const root = this.workspaceRoot;
-    const overlay = this.mustGet<HTMLElement>("#build-overlay");
-    const output = this.mustGet<HTMLElement>("#build-output");
-    const status = this.mustGet<HTMLElement>("#build-status");
-    overlay.classList.remove("hidden");
-    this.syncTaskInputsFromSettings();
-
-    if (!this.taskUnlisten) {
-      this.taskUnlisten = await onTaskOutput((event) => this.onTaskOutputEvent(event));
-    }
-
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") { e.preventDefault(); close(); this.view.focus(); }
-    };
-    const close = () => {
-      overlay.classList.add("hidden");
-      document.removeEventListener("keydown", onKey, true);
-    };
-    const execute = async (task: TaskId) => {
-      const label = this.taskLabel(task);
-      this.currentTask = task;
-      status.classList.remove("is-error", "is-match");
-      status.textContent = `${label} en curso…`;
-      output.textContent = "";
-      const args = task === "run" ? splitList(this.mustGet<HTMLInputElement>("#project-run-args").value) : [];
-      const result = await runTask(root, task, args);
-      this.currentTask = null;
-      if (!output.textContent?.trim()) output.textContent = result.output || (result.ok ? "OK" : "Error");
-      status.textContent = `${label}: ${result.ok ? "correcto" : "falló"} · ${result.command}`;
-      status.classList.add(result.ok ? "is-match" : "is-error");
-      this.setStatus(`${label}: ${result.ok ? "correcto" : "falló"}`);
-      if (task === "configure" || task === "build") void this.refreshProjectConfig();
-    };
-
-    document.addEventListener("keydown", onKey, true);
-    this.mustGet<HTMLButtonElement>("#btn-build-close").onclick = close;
-    this.mustGet<HTMLButtonElement>("#btn-build-done").onclick = () => { close(); this.view.focus(); };
-    this.mustGet<HTMLButtonElement>("#btn-build-configure").onclick = () => void execute("configure");
-    this.mustGet<HTMLButtonElement>("#btn-build-compile").onclick = () => void execute("build");
-    this.mustGet<HTMLButtonElement>("#btn-build-run").onclick = () => void execute("run");
-    this.mustGet<HTMLButtonElement>("#btn-build-test").onclick = () => void execute("test");
-    this.mustGet<HTMLButtonElement>("#btn-build-clean").onclick = () => void this.cleanWorkspace();
+    this.showBuildPanel();
+    await this.ensureTaskListener();
 
     const initial: TaskId | null = action === "clean" ? null : (action ?? null);
     if (action === "clean") void this.cleanWorkspace();
-    else if (initial) void execute(initial);
+    else if (initial) void this.executeTask(initial);
+  }
+
+  private showBuildPanel(): void {
+    this.mustGet<HTMLElement>("#build-panel").classList.remove("hidden");
+  }
+
+  private hideBuildPanel(): void {
+    this.mustGet<HTMLElement>("#build-panel").classList.add("hidden");
+    this.view?.focus();
+  }
+
+  private toggleBuildPanel(): void {
+    const panel = this.mustGet<HTMLElement>("#build-panel");
+    panel.classList.toggle("hidden");
+    if (!panel.classList.contains("hidden")) void this.ensureTaskListener();
+  }
+
+  private async ensureTaskListener(): Promise<void> {
+    if (!this.taskUnlisten) {
+      this.taskUnlisten = await onTaskOutput((event) => this.onTaskOutputEvent(event));
+    }
+  }
+
+  private async executeTask(task: TaskId): Promise<void> {
+    if (!this.workspaceRoot) { this.setStatus("Abre una carpeta configurada para compilar"); return; }
+    if (this.taskRunning) { this.setStatus("Ya hay una tarea en ejecución"); this.showBuildPanel(); return; }
+    const root = this.workspaceRoot;
+    this.showBuildPanel();
+    await this.ensureTaskListener();
+    const output = this.mustGet<HTMLElement>("#build-output");
+    const status = this.mustGet<HTMLElement>("#build-status");
+    const label = this.taskLabel(task);
+    this.taskRunning = true;
+    this.currentTask = task;
+    status.classList.remove("is-error", "is-match", "is-running");
+    status.classList.add("is-running");
+    status.textContent = `${label} en curso…`;
+    output.textContent = "";
+    this.problems.reset();
+    this.renderProblems();
+    const args = task === "run" ? splitList(this.mustGet<HTMLInputElement>("#project-run-args").value) : [];
+    const result = await runTask(root, task, args);
+    this.currentTask = null;
+    this.taskRunning = false;
+    status.classList.remove("is-running");
+    // Asegura parsear la salida completa aunque el streaming haya perdido líneas.
+    if (result.output) this.problems.parseText(result.output);
+    this.renderProblems();
+    if (!output.textContent?.trim()) output.textContent = result.output || (result.ok ? "OK" : "Error");
+    status.textContent = `${label}: ${result.ok ? "correcto" : "falló"} · ${result.command}`;
+    status.classList.add(result.ok ? "is-match" : "is-error");
+    this.setStatus(`${label}: ${result.ok ? "correcto" : "falló"}`);
+    if (task === "configure" || task === "build") void this.refreshProjectConfig();
   }
 
   private taskLabel(task: TaskId): string {
@@ -1577,31 +1873,136 @@ class EditorApp {
     const line = prefix + event.line;
     output.textContent = output.textContent ? `${output.textContent}\n${line}` : line;
     output.scrollTop = output.scrollHeight;
+    // El prefijo [err] no debe alterar el parseo del compilador.
+    const added = this.problems.add(event.line);
+    if (added.length > 0) this.renderProblems();
+  }
+
+  private toggleProblemsPanel(): void {
+    this.problemsVisible = !this.problemsVisible;
+    this.mustGet<HTMLElement>("#problems-panel").classList.toggle("hidden", !this.problemsVisible);
+    this.mustGet<HTMLButtonElement>("#btn-problems-toggle").classList.toggle("active", this.problemsVisible);
+  }
+
+  private clearBuildOutput(): void {
+    this.mustGet<HTMLElement>("#build-output").textContent = "—";
+    this.problems.reset();
+    this.renderProblems();
+  }
+
+  private renderProblems(): void {
+    const countEl = this.mustGet<HTMLElement>("#problems-count");
+    const list = this.mustGet<HTMLElement>("#problems-list");
+    const problems = this.problems.all();
+    const errors = problems.filter((p) => p.severity === "error").length;
+    const warnings = problems.filter((p) => p.severity === "warning").length;
+    countEl.textContent = problems.length ? `${errors} error(es) · ${warnings} aviso(s)` : "0 problemas";
+    countEl.classList.toggle("has-errors", errors > 0);
+    countEl.classList.toggle("has-warnings", errors === 0 && warnings > 0);
+    list.textContent = "";
+    for (const problem of problems) {
+      list.appendChild(this.createProblemRow(problem));
+    }
+  }
+
+  private createProblemRow(problem: Problem): HTMLElement {
+    const row = document.createElement("button");
+    row.type = "button";
+    row.className = `problem-row sev-${problem.severity}`;
+    row.title = `${problem.raw}\n${problem.path}:${problem.line}:${problem.column}`;
+    const badge = document.createElement("span");
+    badge.className = "problem-badge";
+    badge.textContent = problem.severity === "error" ? "E" : problem.severity === "warning" ? "W" : "i";
+    const info = document.createElement("span");
+    info.className = "problem-info";
+    const where = document.createElement("span");
+    where.className = "problem-where";
+    where.textContent = `${basename(problem.path)}:${problem.line}:${problem.column}`;
+    const message = document.createElement("span");
+    message.className = "problem-message";
+    message.textContent = problem.message;
+    info.append(where, message);
+    row.append(badge, info);
+    row.onclick = () => void this.openProblem(problem);
+    return row;
+  }
+
+  private async openProblem(problem: Problem): Promise<void> {
+    const path = resolveProblemPath(problem.path, this.workspaceRoot);
+    if (!this.openFiles.some((f) => f.path === path)) {
+      try {
+        await this.openFile(path, true);
+      } catch {
+        this.setStatus(`No se pudo abrir: ${path}`);
+        return;
+      }
+    } else {
+      this.switchToFile(path);
+    }
+    this.goToLspPosition(problem.line - 1, problem.column - 1);
+    this.setStatus(`${problem.severity === "error" ? "Error" : "Aviso"}: ${problem.message}`);
   }
 
   private syncTaskInputsFromSettings(): void {
     const s = this.projectConfiguration ?? DEFAULT_PROJECT_SETTINGS;
     const set = (id: string, value: string) => {
-      const el = document.querySelector<HTMLInputElement>(id);
+      const el = document.querySelector<HTMLInputElement | HTMLSelectElement>(id);
       if (el && document.activeElement !== el) el.value = value;
     };
     set("#task-configure-command", s.tasks?.configure.command ?? "");
     set("#task-build-command", s.tasks?.build.command ?? "");
     set("#task-run-command", s.tasks?.run.command ?? "");
     set("#task-test-command", s.tasks?.test.command ?? "");
+    set("#project-profile", s.profile ?? DEFAULT_PROJECT_SETTINGS.profile);
+    set("#project-default-task", s.tasks?.default_task ?? DEFAULT_PROJECT_SETTINGS.tasks.default_task);
+    set("#profile-debug-build-type", s.profiles?.debug.build_type ?? DEFAULT_PROJECT_SETTINGS.profiles.debug.build_type);
+    set("#profile-debug-flags", formatList(s.profiles?.debug.flags ?? DEFAULT_PROJECT_SETTINGS.profiles.debug.flags));
+    set("#profile-debug-build-dir", s.profiles?.debug.build_dir ?? "");
+    set("#profile-debug-binary-dir", s.profiles?.debug.binary_dir ?? "");
+    set("#profile-release-build-type", s.profiles?.release.build_type ?? DEFAULT_PROJECT_SETTINGS.profiles.release.build_type);
+    set("#profile-release-flags", formatList(s.profiles?.release.flags ?? DEFAULT_PROJECT_SETTINGS.profiles.release.flags));
+    set("#profile-release-build-dir", s.profiles?.release.build_dir ?? "");
+    set("#profile-release-binary-dir", s.profiles?.release.binary_dir ?? "");
+
+    const profile = s.profile === "Release" ? "Release" : "Debug";
+    const badge = document.querySelector<HTMLElement>("#build-profile");
+    if (badge) {
+      badge.textContent = profile;
+      badge.classList.toggle("is-release", profile === "Release");
+      badge.title = `Perfil activo: ${profile}`;
+    }
+    const task = s.tasks?.default_task ?? DEFAULT_PROJECT_SETTINGS.tasks.default_task;
+    const defaultBtn = document.querySelector<HTMLButtonElement>("#btn-build-default");
+    if (defaultBtn) {
+      const label = task === "configure" ? "Configure" : task === "build" ? "Build" : task === "run" ? "Run" : "Test";
+      defaultBtn.textContent = `▶ ${label}`;
+      defaultBtn.title = `Ejecutar tarea por defecto: ${label} (F5)`;
+    }
+  }
+
+  private async runDefaultTask(): Promise<void> {
+    if (!this.workspaceRoot) { this.setStatus("Abre una carpeta configurada para ejecutar la tarea por defecto"); return; }
+    const task = this.projectConfiguration?.tasks?.default_task ?? await loadDefaultTask(this.workspaceRoot);
+    await this.executeTask(task);
   }
 
   private async cleanWorkspace(): Promise<void> {
     if (!this.workspaceRoot) { this.setStatus("Abre una carpeta para limpiar"); return; }
+    if (this.taskRunning) { this.setStatus("Ya hay una tarea en ejecución"); this.showBuildPanel(); return; }
     const root = this.workspaceRoot;
-    const overlay = this.mustGet<HTMLElement>("#build-overlay");
+    this.showBuildPanel();
     const output = this.mustGet<HTMLElement>("#build-output");
     const status = this.mustGet<HTMLElement>("#build-status");
-    overlay.classList.remove("hidden");
-    status.classList.remove("is-error", "is-match");
+    this.taskRunning = true;
+    status.classList.remove("is-error", "is-match", "is-running");
+    status.classList.add("is-running");
     status.textContent = "Limpieza en curso…";
     output.textContent = "";
     const result = await cleanProject(root);
+    this.taskRunning = false;
+    status.classList.remove("is-running");
+    if (result.output) this.problems.parseText(result.output);
+    this.renderProblems();
     output.textContent = result.output || (result.ok ? "OK" : "Error");
     status.textContent = `Limpieza: ${result.ok ? "correcto" : "falló"} · ${result.command}`;
     status.classList.add(result.ok ? "is-match" : "is-error");
