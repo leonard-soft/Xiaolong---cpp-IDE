@@ -1908,6 +1908,46 @@ body[data-theme$="-light"] .cm-signature strong { color: var(--accent-deep); }
 .diff-add { background: color-mix(in srgb, #2f9e72 22%, transparent); }
 .diff-del { background: color-mix(in srgb, #d7265b 22%, transparent); }
 .diff-hunk, .diff-meta { color: var(--text-muted); }
+.debug-panel { height: 300px; }
+.debug-body { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 0.8fr) minmax(0, 1.2fr); }
+.debug-column { min-width: 0; min-height: 0; padding: 0 10px 10px; overflow: auto; }
+.debug-column + .debug-column { border-left: 1px solid var(--border-soft); }
+.debug-column .git-section { margin-top: 10px; }
+.debug-column .settings-select { width: 100%; margin-bottom: 4px; }
+.debug-column .settings-select.hidden { display: none; }
+.debug-console-column { display: flex; flex-direction: column; padding: 0; overflow: hidden; }
+.debug-console-column .git-section { padding: 0 10px; }
+.debug-variable,
+.debug-frame {
+  display: flex;
+  width: 100%;
+  gap: 6px;
+  padding: 3px 8px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text);
+  font-family: "JetBrains Mono", "Fira Code", ui-monospace, monospace;
+  font-size: 12px;
+  text-align: left;
+}
+button.debug-variable, .debug-frame { cursor: pointer; }
+button.debug-variable:hover, .debug-frame:hover { background: var(--surface-hover); }
+.debug-frame { justify-content: space-between; }
+.debug-frame span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.debug-frame .debug-muted { flex-shrink: 0; }
+.debug-frame[aria-current="true"] { background: var(--selection); }
+.debug-arrow { width: 10px; flex-shrink: 0; color: var(--text-muted); }
+.debug-name { flex-shrink: 0; max-width: 50%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--gold); }
+.debug-value { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.debug-muted { color: var(--text-muted); font-size: 11px; }
+.debug-note { padding: 3px 8px; overflow-wrap: anywhere; }
+.debug-watch { display: flex; align-items: flex-start; }
+.debug-watch-value { flex: 1; min-width: 0; }
+.debug-panel button:focus-visible { outline: 2px solid var(--accent-bright); outline-offset: -2px; }
+.cm-breakpoint-gutter { min-width: 16px; cursor: pointer; }
+.cm-breakpoint { display: block; width: 10px; height: 10px; margin: 0.45em 0 0 4px; border-radius: 50%; background: #e0355f; }
+.cm-line.cm-stop-line { background: color-mix(in srgb, #d08a1f 30%, transparent); }
 .terminal-host {
   flex: 1;
   min-height: 0;

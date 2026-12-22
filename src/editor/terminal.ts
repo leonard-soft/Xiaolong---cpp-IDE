@@ -3,7 +3,10 @@ import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 
-/** Terminal integrada: una shell real del usuario conectada por PTY. */
+/** Abre el PTY con el tamaño dado y devuelve el id de su sesión. */
+export type OpenSession = (options: { cols: number; rows: number; onData: Channel<ArrayBuffer | null> }) => Promise<number>;
+
+/** Emulador de terminal conectado a un PTY del backend. */
 export class TerminalPanel {
   private term: Terminal | null = null;
   private fitAddon = new FitAddon();
@@ -12,7 +15,7 @@ export class TerminalPanel {
   constructor(
     private panel: HTMLElement,
     private host: HTMLElement,
-    private onStatus: (message: string) => void,
+    private endMessage = "",
   ) {
     new ResizeObserver(() => this.fit()).observe(host);
   }
@@ -25,18 +28,48 @@ export class TerminalPanel {
     this.panel.classList.add("hidden");
   }
 
-  async show(cwd: string | null): Promise<void> {
-    this.panel.classList.remove("hidden");
-    const term = this.term ?? this.createTerminal();
-    this.fit();
-    term.focus();
-    if (!this.session) await this.start(cwd);
+  hasSession(): boolean {
+    return this.session !== null;
   }
 
-  async restart(cwd: string | null): Promise<void> {
-    this.term?.reset();
-    this.session = null;
-    await this.show(cwd);
+  show(): void {
+    this.panel.classList.remove("hidden");
+    if (!this.term) this.createTerminal();
+    this.fit();
+  }
+
+  focus(): void {
+    this.term?.focus();
+  }
+
+  write(text: string): void {
+    this.term?.write(text);
+  }
+
+  /** Muestra el panel y conecta una sesión nueva en lugar de la anterior. */
+  async start(open: OpenSession): Promise<number> {
+    this.send("terminal_close", {});
+    this.show();
+    const term = this.term!;
+    term.reset();
+    const onData = new Channel<ArrayBuffer | null>();
+    const session = open({ cols: term.cols, rows: term.rows, onData });
+    this.session = session;
+    onData.onmessage = (data) => {
+      if (this.session !== session) return;
+      if (data === null) {
+        this.session = null;
+        if (this.endMessage) term.write(`\r\n[${this.endMessage}]\r\n`);
+        return;
+      }
+      term.write(new Uint8Array(data), () => this.send("terminal_ack", { bytes: data.byteLength }));
+    };
+    try {
+      return await session;
+    } catch (err) {
+      if (this.session === session) this.session = null;
+      throw err;
+    }
   }
 
   /** Vuelve a leer los colores del tema activo. */
@@ -86,27 +119,5 @@ export class TerminalPanel {
 
   private fit(): void {
     if (this.term && this.isVisible()) this.fitAddon.fit();
-  }
-
-  private async start(cwd: string | null): Promise<void> {
-    const term = this.term!;
-    const onData = new Channel<ArrayBuffer | null>();
-    const session = invoke<number>("terminal_open", { cwd, cols: term.cols, rows: term.rows, onData });
-    this.session = session;
-    onData.onmessage = (data) => {
-      if (this.session !== session) return;
-      if (data === null) {
-        this.session = null;
-        term.write("\r\n[terminal cerrada: pulsa ↻ para abrir otra]\r\n");
-        return;
-      }
-      term.write(new Uint8Array(data), () => this.send("terminal_ack", { bytes: data.byteLength }));
-    };
-    try {
-      await session;
-    } catch (err) {
-      if (this.session === session) this.session = null;
-      this.onStatus(`No se pudo abrir la terminal: ${String(err)}`);
-    }
   }
 }

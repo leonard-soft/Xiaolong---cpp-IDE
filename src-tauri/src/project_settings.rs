@@ -507,6 +507,17 @@ pub fn project_build(root: String, target_name: Option<String>) -> Result<BuildR
     Ok(BuildResult { ok: all_ok, command: label, output: report.trim_end().to_string() })
 }
 
+/// Ejecutable ya compilado que debe abrir el depurador.
+pub fn debug_program(root: &str) -> Result<PathBuf, String> {
+    let settings = effective_settings(&project_settings_load(root.to_string())?.unwrap_or_default());
+    let target = effective_targets(&settings)
+        .into_iter()
+        .find(|t| t.kind == "executable")
+        .ok_or_else(|| "El proyecto no tiene ningún target ejecutable".to_string())?;
+    find_binary(Path::new(root), &settings, &target)
+        .ok_or_else(|| format!("No se encontró el binario de '{}'. Compila primero.", target.name))
+}
+
 fn find_binary(root: &Path, settings: &ProjectSettings, target: &ProjectTarget) -> Option<PathBuf> {
     let name = if target.output.is_empty() { target.name.clone() } else { target.output.clone() };
     let mut candidates = vec![

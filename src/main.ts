@@ -1,6 +1,6 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { confirm } from "@tauri-apps/plugin-dialog";
-import { Compartment, EditorState, type Extension } from "@codemirror/state";
+import { Compartment, EditorState, type Extension, type StateEffect } from "@codemirror/state";
 import { EditorView, keymap, lineNumbers, highlightActiveLineGutter, highlightActiveLine, drawSelection, rectangularSelection, crosshairCursor } from "@codemirror/view";
 import { defaultKeymap, history, historyKeymap, indentWithTab, insertNewline, insertNewlineAndIndent, moveLineUp, moveLineDown, copyLineDown, deleteLine, toggleLineComment, toggleBlockComment, toggleComment, addCursorAbove, addCursorBelow, selectLine } from "@codemirror/commands";
 import { acceptCompletion, autocompletion, closeBrackets, closeBracketsKeymap } from "@codemirror/autocomplete";
@@ -25,6 +25,9 @@ import {
 } from "./editor/projectSettings";
 import { onTaskOutput, runTask, sendTaskInput, stopTask, type TaskId, type TaskOutputEvent } from "./editor/taskRunner";
 import { ProblemCollector, resolveProblemPath, type Problem } from "./editor/problemMatchers";
+import { invoke } from "@tauri-apps/api/core";
+import { breakpointExtension, BreakpointStore, setBreakpoints, setStopLine, toggleBreakpointAtCursor } from "./editor/breakpoints";
+import { Debugger } from "./editor/debugger";
 import { GitPanel } from "./editor/gitPanel";
 import { isCppPath, languageExtension } from "./editor/languages";
 import { signatureHelpExtension } from "./editor/signatureHelp";
@@ -71,6 +74,9 @@ class EditorApp {
   private terminal: TerminalPanel;
   private projectSearch: ProjectSearch;
   private git: GitPanel;
+  private debug: Debugger;
+  private breakpoints = new BreakpointStore();
+  private debugLocation: { path: string; line: number } | null = null;
   private autoSaveTimer: number | null = null;
   private languageCompartment = new Compartment();
   private highlightCompartment = new Compartment();
@@ -158,8 +164,14 @@ class EditorApp {
     this.terminal = new TerminalPanel(
       this.mustGet<HTMLElement>("#terminal-panel"),
       this.mustGet<HTMLElement>("#terminal-host"),
-      (message) => this.setStatus(message),
+      "terminal cerrada: pulsa ↻ para abrir otra",
     );
+    this.debug = new Debugger(this.mustGet<HTMLElement>("#debug-panel"), this.breakpoints, {
+      setStatus: (message) => this.setStatus(message),
+      showPanel: () => this.showBottomPanel("#debug-panel"),
+      showLocation: (path, line) => this.showDebugLocation(path, line),
+      clearLocation: () => { this.debugLocation = null; if (this.view) this.markDebugLocation(); },
+    });
     this.projectSearch = new ProjectSearch(
       this.mustGet<HTMLElement>("#project-search-overlay"),
       {
@@ -208,6 +220,14 @@ class EditorApp {
       state: EditorState.create({
         doc: "",
         extensions: [
+          breakpointExtension(
+            () => this.activePath !== null && isCppPath(this.activePath),
+            (lines, toggled) => {
+              if (!this.activePath) return;
+              this.breakpoints.set(this.activePath, lines);
+              if (toggled) void this.debug.syncBreakpoints(this.activePath);
+            },
+          ),
           lineNumbers(), highlightActiveLineGutter(),
           diagnosticsGutter,
           this.foldingCompartment.of(this.foldingExtensions()),
@@ -319,7 +339,7 @@ class EditorApp {
   private renderEmptyEditorState(): void {
     this.fileNameEl.textContent = "Sin archivo";
     this.editorMetaEl.textContent = "UTF-8";
-    this.view.dispatch({ changes: { from: 0, to: this.view.state.doc.length, insert: "" }, selection: { anchor: 0 } });
+    this.view.dispatch({ changes: { from: 0, to: this.view.state.doc.length, insert: "" }, selection: { anchor: 0 }, effects: setBreakpoints.of([]) });
     this.syncDirty();
   }
 
@@ -706,11 +726,13 @@ class EditorApp {
     this.view.dispatch({
       changes: { from: 0, to: this.view.state.doc.length, insert: next.content },
       selection: { anchor: 0 },
+      effects: setBreakpoints.of(this.breakpoints.get(next.path)),
       scrollIntoView: false,
     });
     // El historial es del archivo anterior: deshacer mezclaría el contenido de ambos.
     this.view.dispatch({ effects: this.historyCompartment.reconfigure([]) });
     this.view.dispatch({ effects: this.historyCompartment.reconfigure(history()) });
+    this.markDebugLocation();
     // restore scroll after DOM update
     requestAnimationFrame(() => { this.view.scrollDOM.scrollTop = next.scrollTop; this.stickyScroll.update(); this.minimap.render(); this.minimap.scheduleSync(); });
     this.fileNameEl.textContent = next.name;
@@ -763,7 +785,7 @@ class EditorApp {
       this.activePath = null;
       if (next) this.switchToFile(next.path);
       else {
-        this.view.dispatch({ changes: { from: 0, to: this.view.state.doc.length, insert: "" }, selection: { anchor: 0 } });
+        this.view.dispatch({ changes: { from: 0, to: this.view.state.doc.length, insert: "" }, selection: { anchor: 0 }, effects: setBreakpoints.of([]) });
         this.fileNameEl.textContent = "Sin archivo";
         this.editorMetaEl.textContent = "UTF-8";
         void this.lsp.closeDocument();
@@ -942,6 +964,9 @@ class EditorApp {
       { id: "project-search", label: "Buscar y reemplazar en el proyecto", category: "Proyecto", shortcut: "Ctrl+Shift+F", run: () => this.openProjectSearch() },
       { id: "git-panel", label: "Mostrar panel Git", category: "Git", shortcut: "Ctrl+Shift+G", run: () => this.showSidebar("git") },
       { id: "git-branch", label: "Cambiar de rama", category: "Git", run: () => { this.showSidebar("git"); void this.git.chooseBranch(); } },
+      { id: "debug-start", label: "Compilar y depurar", category: "Depurador", shortcut: "F6", run: () => void this.startDebugging() },
+      { id: "debug-breakpoint", label: "Poner / quitar breakpoint", category: "Depurador", shortcut: "F9", run: () => this.toggleBreakpoint() },
+      { id: "debug-stop", label: "Detener la depuración", category: "Depurador", shortcut: "Shift+F5", run: () => void this.debug.stop() },
       { id: "toggle-terminal", label: "Mostrar / ocultar terminal", category: "Vista", shortcut: "Ctrl+J", run: () => this.toggleTerminal() },
       { id: "fold-all", label: "Plegar todo", category: "Editor", shortcut: "Ctrl+Alt+[", run: () => { foldAll(this.view); this.setStatus("Todos los bloques plegados"); } },
       { id: "unfold-all", label: "Desplegar todo", category: "Editor", shortcut: "Ctrl+Alt+]", run: () => { unfoldAll(this.view); this.setStatus("Todos los bloques desplegados"); } },
@@ -1335,7 +1360,7 @@ class EditorApp {
     this.scheduleInlayHints(150);
     if (status) this.setStatus(status);
   }
-  private applyVisualSettings(): void { this.terminal.refreshTheme(); this.stickyScroll.setEnabled(this.settings.stickyScroll); this.minimap.setEnabled(this.settings.minimap); }
+  private applyVisualSettings(): void { this.terminal.refreshTheme(); this.debug.console.refreshTheme(); this.stickyScroll.setEnabled(this.settings.stickyScroll); this.minimap.setEnabled(this.settings.minimap); }
 
   /** Estado detallado del editor, ahora dentro del panel de Comandos. */
   private renderCommandsStatus(): void {
@@ -1465,7 +1490,9 @@ class EditorApp {
     on("#btn-diff-close", () => { this.mustGet<HTMLElement>("#diff-panel").classList.add("hidden"); this.view.focus(); });
     on("#btn-toggle-terminal", () => this.toggleTerminal());
     on("#btn-terminal-close", () => this.toggleTerminal());
-    on("#btn-terminal-restart", () => void this.terminal.restart(this.workspaceRoot));
+    on("#btn-terminal-restart", () => void this.startTerminal());
+    on("#btn-debug", () => void this.startDebugging());
+    on("#btn-debug-close", () => { this.mustGet<HTMLElement>("#debug-panel").classList.add("hidden"); this.view.focus(); });
     on("#btn-toggle-build", () => this.toggleBuildPanel());
     on("#btn-build-default", () => void this.runDefaultTask());
     on("#btn-build-configure", () => void this.executeTask("configure"));
@@ -1546,13 +1573,16 @@ class EditorApp {
     if (mod && !event.shiftKey && event.key === "`") { event.preventDefault(); this.toggleBuildPanel(); return; }
     if (mod && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "j") { event.preventDefault(); event.stopPropagation(); this.toggleTerminal(); return; }
     // El resto de atajos (Ctrl+R, Ctrl+O, F2…) pertenecen a la shell o al programa que corre en ella.
-    if ((event.target as Element | null)?.closest?.("#terminal-panel")) return;
+    if (this.handleDebugKey(event)) return;
+    if ((event.target as Element | null)?.closest?.("#terminal-panel, #debug-console")) return;
     if (settingsOpen || commandsOpen || paletteOpen) return;
     const modalOpen = ["#rename-overlay", "#new-item-overlay", "#lsp-results-overlay", "#symbol-search-overlay", "#symbol-rename-overlay", "#code-actions-overlay", "#new-project-overlay", "#project-config-overlay", "#project-search-overlay"].some((sel) => {
       const el = document.querySelector(sel);
       return !!el && !el.classList.contains("hidden");
     });
     if (modalOpen) return;
+    if (event.key === "F6") { event.preventDefault(); void this.startDebugging(); return; }
+    if (event.key === "F9") { event.preventDefault(); this.toggleBreakpoint(); return; }
     if (event.key === "F5") { event.preventDefault(); void this.runDefaultTask(); return; }
     if (event.key === "F12") {
       event.preventDefault();
@@ -2097,11 +2127,28 @@ class EditorApp {
       return;
     }
     this.showBottomPanel("#terminal-panel");
-    void this.terminal.show(this.workspaceRoot);
+    this.terminal.show();
+    this.terminal.focus();
+    if (!this.terminal.hasSession()) void this.startTerminal();
   }
 
-  private showBottomPanel(selector: "#build-panel" | "#terminal-panel" | "#diff-panel"): void {
-    for (const panel of ["#build-panel", "#terminal-panel", "#diff-panel"]) {
+  private async startTerminal(): Promise<void> {
+    const cwd = this.workspaceRoot;
+    try {
+      await this.terminal.start((options) => invoke<number>("terminal_open", { cwd, ...options }));
+      this.terminal.focus();
+    } catch (err) {
+      this.setStatus(`No se pudo abrir la terminal: ${String(err)}`);
+    }
+  }
+
+  private toggleBreakpoint(): void {
+    if (!this.activePath || !isCppPath(this.activePath)) { this.setStatus("Abre un archivo C/C++ para poner breakpoints"); return; }
+    toggleBreakpointAtCursor(this.view);
+  }
+
+  private showBottomPanel(selector: "#build-panel" | "#terminal-panel" | "#diff-panel" | "#debug-panel"): void {
+    for (const panel of ["#build-panel", "#terminal-panel", "#diff-panel", "#debug-panel"]) {
       this.mustGet<HTMLElement>(panel).classList.toggle("hidden", panel !== selector);
     }
   }
@@ -2131,9 +2178,55 @@ class EditorApp {
     }
   }
 
-  private async executeTask(task: TaskId): Promise<void> {
-    if (!this.workspaceRoot) { this.setStatus("Abre una carpeta configurada para compilar"); return; }
-    if (this.taskRunning) { this.setStatus("Ya hay una tarea en ejecución"); this.showBuildPanel(); return; }
+  private async startDebugging(): Promise<void> {
+    if (this.debug.isActive()) { this.showBottomPanel("#debug-panel"); return; }
+    const root = this.workspaceRoot;
+    if (!root) { this.setStatus("Abre una carpeta para depurar"); return; }
+    // Se compila lo que hay en disco: sin guardar, las líneas no coincidirían.
+    await this.autoSave();
+    const unsaved = this.unsavedFiles();
+    if (unsaved.length > 0) { this.setStatus(`Guarda antes de depurar: ${unsaved.join(", ")}`); return; }
+    if (this.projectConfiguration?.profile.toLowerCase() === "release") {
+      const ok = await confirm("El perfil activo es Release: sin símbolos de depuración, los breakpoints pueden no funcionar. ¿Depurar de todos modos?");
+      if (!ok) return;
+    }
+    if (!(await this.executeTask("build"))) return;
+    await this.debug.start(root, splitList(this.mustGet<HTMLInputElement>("#project-run-args").value));
+  }
+
+  /** Atajos que solo existen mientras se depura; devuelve si atendió la tecla. */
+  private handleDebugKey(event: KeyboardEvent): boolean {
+    if (event.ctrlKey || event.metaKey || event.altKey || !this.debug.isActive()) return false;
+    if (event.key === "F5") void (event.shiftKey ? this.debug.stop() : this.debug.resume("continue"));
+    else if (event.key === "F10") void this.debug.resume("next");
+    else if (event.key === "F11") void this.debug.resume(event.shiftKey ? "stepOut" : "stepIn");
+    else return false;
+    event.preventDefault();
+    event.stopPropagation();
+    return true;
+  }
+
+  private showDebugLocation(path: string, line: number): void {
+    this.debugLocation = { path, line };
+    // Reabrir el archivo activo perdería el historial de deshacer en cada paso.
+    if (path === this.activePath) this.markDebugLocation(true);
+    else void this.openFile(path, true).then(() => this.markDebugLocation(true));
+  }
+
+  private markDebugLocation(scroll = false): void {
+    const location = this.debugLocation;
+    const here = location && location.path === this.activePath && location.line <= this.view.state.doc.lines ? location.line : null;
+    const effects: StateEffect<unknown>[] = [setStopLine.of(here)];
+    if (here === null || !scroll) { this.view.dispatch({ effects }); return; }
+    const anchor = this.view.state.doc.line(here).from;
+    effects.push(EditorView.scrollIntoView(anchor, { y: "center" }));
+    this.view.dispatch({ effects, selection: { anchor } });
+  }
+
+  /** Devuelve si la tarea terminó bien. */
+  private async executeTask(task: TaskId): Promise<boolean> {
+    if (!this.workspaceRoot) { this.setStatus("Abre una carpeta configurada para compilar"); return false; }
+    if (this.taskRunning) { this.setStatus("Ya hay una tarea en ejecución"); this.showBuildPanel(); return false; }
     const root = this.workspaceRoot;
     this.showBuildPanel();
     await this.ensureTaskListener();
@@ -2174,6 +2267,7 @@ class EditorApp {
     status.classList.add(result.ok ? "is-match" : "is-error");
     this.setStatus(`${label}: ${outcome}`);
     if (task === "configure" || task === "build") void this.refreshProjectConfig();
+    return result.ok;
   }
 
   private setTaskControls(running: boolean, interactive: boolean): void {

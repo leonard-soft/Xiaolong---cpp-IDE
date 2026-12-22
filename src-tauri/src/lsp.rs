@@ -143,17 +143,17 @@ impl LspState {
     }
 }
 
-fn write_message(stdin: &mut ChildStdin, value: &Value) -> Result<(), String> {
+pub(crate) fn write_message(stdin: &mut ChildStdin, value: &Value) -> Result<(), String> {
     let body = serde_json::to_vec(value).map_err(|e| e.to_string())?;
     let header = format!("Content-Length: {}\r\n\r\n", body.len());
     stdin
         .write_all(header.as_bytes())
         .and_then(|_| stdin.write_all(&body))
         .and_then(|_| stdin.flush())
-        .map_err(|e| format!("error escribiendo a clangd: {e}"))
+        .map_err(|e| format!("error al enviar el mensaje: {e}"))
 }
 
-fn read_message(reader: &mut BufReader<ChildStdout>) -> Result<Option<Value>, String> {
+pub(crate) fn read_message(reader: &mut BufReader<ChildStdout>) -> Result<Option<Value>, String> {
     let mut content_length: Option<usize> = None;
     loop {
         let mut line = String::new();

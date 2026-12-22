@@ -27,6 +27,7 @@
           <button id="btn-reload" class="btn btn-ghost" title="Recargar desde disco">Recargar</button>
           <button id="btn-find" class="btn btn-ghost" title="Buscar (Ctrl+F)">Buscar</button>
           <button id="btn-toggle-build" class="btn btn-ghost" title="Mostrar/Ocultar salida de build">Salida</button>
+          <button id="btn-debug" class="btn btn-ghost" title="Compilar y depurar (F6)">Depurar</button>
           <button id="btn-toggle-terminal" class="btn btn-ghost" title="Mostrar/Ocultar terminal (Ctrl+J)">Terminal</button>
           <button id="btn-commands" class="btn btn-ghost" title="Ver comandos y atajos (F1)">Comandos</button>
           <button id="btn-settings" class="btn btn-ghost" title="Ajustes del editor">Ajustes</button>
@@ -185,6 +186,41 @@
             <div id="task-input-row" class="task-input-row hidden">
               <span aria-hidden="true">›</span>
               <input id="task-input" class="settings-input" type="text" aria-label="Entrada del programa" placeholder="Entrada del programa (Enter envía, Ctrl+D cierra la entrada)" spellcheck="false" autocomplete="off" />
+            </div>
+          </section>
+          <section id="debug-panel" class="build-panel debug-panel hidden" aria-label="Depurador">
+            <div class="build-panel-header">
+              <div class="build-panel-left">
+                <span class="panel-title">DEPURADOR</span>
+                <span id="debug-status" class="build-status" role="status"></span>
+              </div>
+              <div class="build-panel-actions">
+                <button id="btn-debug-continue" class="btn btn-small btn-primary" type="button" title="Continuar hasta el siguiente breakpoint (F5)">Continuar</button>
+                <button id="btn-debug-pause" class="btn btn-small" type="button" title="Pausar el programa">Pausar</button>
+                <button id="btn-debug-over" class="btn btn-small" type="button" title="Ejecutar la línea sin entrar en funciones (F10)">Siguiente</button>
+                <button id="btn-debug-into" class="btn btn-small" type="button" title="Entrar en la función (F11)">Entrar</button>
+                <button id="btn-debug-out" class="btn btn-small" type="button" title="Terminar la función actual (Shift+F11)">Salir</button>
+                <button id="btn-debug-stop" class="btn btn-small" type="button" title="Detener la depuración (Shift+F5)">■ Detener</button>
+                <button id="btn-debug-close" class="icon-btn" type="button" title="Ocultar panel" aria-label="Ocultar panel">×</button>
+              </div>
+            </div>
+            <div class="debug-body">
+              <div class="debug-column">
+                <div class="git-section">Variables</div>
+                <div id="debug-variables"></div>
+                <div class="git-section">Expresiones</div>
+                <div id="debug-watches"></div>
+                <form id="debug-watch-form"><input id="debug-watch-input" class="settings-input" type="text" aria-label="Expresión a vigilar" placeholder="Añadir expresión, por ejemplo v.size()" spellcheck="false" autocomplete="off" /></form>
+              </div>
+              <div class="debug-column">
+                <div class="git-section">Pila de llamadas</div>
+                <select id="debug-thread" class="settings-select hidden" aria-label="Hilo"></select>
+                <div id="debug-stack"></div>
+              </div>
+              <div class="debug-column debug-console-column">
+                <div class="git-section">Consola del programa</div>
+                <div id="debug-console" class="terminal-host"></div>
+              </div>
             </div>
           </section>
           <section id="diff-panel" class="build-panel hidden" aria-label="Diferencias">
@@ -387,7 +423,11 @@
               <li><kbd>Ctrl</kbd>+<kbd>J</kbd> <span>Mostrar / ocultar terminal</span></li>
               <li><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>G</kbd> <span>Panel Git</span></li>
               <li><kbd>F1</kbd> <span>Mostrar / ocultar comandos</span></li>
-              <li><kbd>F5</kbd> <span>Ejecutar tarea por defecto</span></li>
+              <li><kbd>F5</kbd> <span>Ejecutar tarea por defecto (o continuar, si se está depurando)</span></li>
+              <li><kbd>F6</kbd> <span>Compilar y depurar</span></li>
+              <li><kbd>F9</kbd> <span>Poner / quitar breakpoint</span></li>
+              <li><kbd>F10</kbd> / <kbd>F11</kbd> / <kbd>Shift</kbd>+<kbd>F11</kbd> <span>Siguiente / entrar / salir de la función</span></li>
+              <li><kbd>Shift</kbd>+<kbd>F5</kbd> <span>Detener la depuración</span></li>
               <li><kbd>Ctrl</kbd>+<kbd>`</kbd> <span>Mostrar / ocultar salida de build</span></li>
               <li><kbd>F2</kbd> <span>Renombrar archivo/carpeta activo</span></li>
               <li><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>N</kbd> <span>Nueva carpeta</span></li>

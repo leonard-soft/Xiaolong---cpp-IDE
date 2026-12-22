@@ -1,3 +1,4 @@
+mod debug;
 mod fs;
 mod git;
 mod lsp;
@@ -7,6 +8,7 @@ mod search;
 mod task_runner;
 mod terminal;
 
+use debug::DebugState;
 use lsp::LspState;
 use task_runner::TaskState;
 use tauri::Manager;
@@ -20,6 +22,7 @@ pub fn run() {
         .manage(LspState::new())
         .manage(TaskState::default())
         .manage(TerminalState::default())
+        .manage(DebugState::default())
         .invoke_handler(tauri::generate_handler![
             fs::fs_read_file,
             fs::fs_write_file,
@@ -60,6 +63,10 @@ pub fn run() {
             terminal::terminal_input,
             terminal::terminal_resize,
             terminal::terminal_ack,
+            terminal::terminal_close,
+            debug::debug_start,
+            debug::debug_send,
+            debug::debug_stop,
             lsp::lsp_start,
             lsp::lsp_stop,
             lsp::lsp_open,
@@ -86,6 +93,7 @@ pub fn run() {
         .run(|app, event| {
             if let tauri::RunEvent::Exit = event {
                 app.state::<TaskState>().kill();
+                app.state::<DebugState>().close(&app.state::<TerminalState>(), None);
             }
         });
 }

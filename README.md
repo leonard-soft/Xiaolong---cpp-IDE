@@ -25,6 +25,7 @@ Los ajustes se aplican en caliente mediante `Compartment` y se guardan en `local
 - Abrir archivo por nombre (`Ctrl+P`), buscar y reemplazar texto en todo el proyecto (`Ctrl+Shift+F`) y formatear con clangd según `.clang-format` (`Shift+Alt+F`).
 - Ayuda de parámetros de clangd al escribir una llamada (`Ctrl+Shift+Espacio`), resaltado para CMake, JSON, YAML, Markdown, Python y otros lenguajes, y autoguardado opcional en **Ajustes**.
 - Al iniciar se recuperan la última carpeta y sus pestañas.
+- Depurador (`F6` compila y depura; requiere GDB 14 o superior): breakpoints con clic en el margen o `F9`, `F5` continuar, `F10` siguiente, `F11` entrar, `Shift+F11` salir, `Shift+F5` detener. Muestra variables, expresiones, pila de llamadas, hilos y la consola del programa. Usa el perfil **Debug** para tener símbolos.
 - Panel Git (`Ctrl+Shift+G`): estado, diff, preparar, descartar, commit, ramas, traer y subir. Usa el `git` instalado y sus credenciales.
 - Los archivos abiertos sin cambios pendientes se actualizan solos si cambian en disco.
 - Runner de tareas `configure` / `build` / `run` / `test` con comandos configurables en `.cpp-ide.json` o `.cpp-ide.toml` (vacío = generar desde compilador/flags/targets).
