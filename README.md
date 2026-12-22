@@ -21,6 +21,9 @@ Los ajustes se aplican en caliente mediante `Compartment` y se guardan en `local
 
 ## Project features
 
+- Terminal integrada (`Ctrl+J`) con la shell del usuario, abierta en la carpeta del proyecto. Copiar y pegar: `Ctrl+Shift+C` / `Ctrl+Shift+V`.
+- Abrir archivo por nombre (`Ctrl+P`), buscar texto en todo el proyecto (`Ctrl+Shift+F`) y formatear con clangd según `.clang-format` (`Shift+Alt+F`).
+- Al iniciar se recuperan la última carpeta y sus pestañas.
 - Runner de tareas `configure` / `build` / `run` / `test` con comandos configurables en `.cpp-ide.json` o `.cpp-ide.toml` (vacío = generar desde compilador/flags/targets).
 - Entrada estándar para los programas lanzados con `run` (`Enter` envía la línea, `Ctrl+D` cierra la entrada) y botón **Detener** para terminar la tarea en curso.
 - Panel de salida en tiempo real con estado, contador de problemas y lista clicable de errores/avisos de GCC/Clang.

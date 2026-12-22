@@ -408,7 +408,7 @@ pub async fn lsp_start(app: AppHandle, state: State<'_, LspState>, root_uri: Opt
     Ok(true)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn lsp_stop(state: State<'_, LspState>) -> Result<bool, String> {
     let inner_opt = state.0.lock().unwrap().take();
     if let Some(inner) = inner_opt {
@@ -449,7 +449,7 @@ pub fn lsp_change(state: State<'_, LspState>, uri: String, version: i32, text: S
     Ok(true)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn lsp_completion(state: State<'_, LspState>, uri: String, line: u32, character: u32) -> Result<Vec<CompletionItemOut>, String> {
     let inner = ensure_inner(&state)?;
     let uri = uri_from_path(&uri);
@@ -480,7 +480,7 @@ pub fn lsp_completion(state: State<'_, LspState>, uri: String, line: u32, charac
     Ok(out)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn lsp_hover(state: State<'_, LspState>, uri: String, line: u32, character: u32) -> Result<Option<HoverOut>, String> {
     let inner = ensure_inner(&state)?;
     let uri = uri_from_path(&uri);
@@ -515,7 +515,7 @@ fn extract_hover_contents(v: &Value) -> String {
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn lsp_definition(state: State<'_, LspState>, uri: String, line: u32, character: u32) -> Result<Option<LocationOut>, String> {
     let inner = ensure_inner(&state)?;
     let uri = uri_from_path(&uri);
@@ -665,7 +665,7 @@ fn parse_workspace_symbols(value: &Value) -> Vec<WorkspaceSymbolOut> {
     out
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn lsp_document_symbols(state: State<'_, LspState>, uri: String) -> Result<Vec<DocumentSymbolOut>, String> {
     let inner = ensure_inner(&state)?;
     let uri = uri_from_path(&uri);
@@ -678,7 +678,7 @@ pub fn lsp_document_symbols(state: State<'_, LspState>, uri: String) -> Result<V
     Ok(parse_document_symbols(&result))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn lsp_workspace_symbols(state: State<'_, LspState>, query: String) -> Result<Vec<WorkspaceSymbolOut>, String> {
     let inner = ensure_inner(&state)?;
     let rx = send_request(&inner, "workspace/symbol", json!({ "query": query }))?;
@@ -686,7 +686,7 @@ pub fn lsp_workspace_symbols(state: State<'_, LspState>, query: String) -> Resul
     Ok(parse_workspace_symbols(&result))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn lsp_declaration(
     state: State<'_, LspState>,
     uri: String,
@@ -707,7 +707,7 @@ pub fn lsp_declaration(
     Ok(locations_from_value(&result).into_iter().next())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn lsp_implementation(
     state: State<'_, LspState>,
     uri: String,
@@ -728,7 +728,7 @@ pub fn lsp_implementation(
     Ok(locations_from_value(&result))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn lsp_references(
     state: State<'_, LspState>,
     uri: String,
@@ -863,7 +863,7 @@ fn parse_code_actions(value: &Value) -> Vec<CodeActionOut> {
     out
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn lsp_code_actions(
     state: State<'_, LspState>,
     uri: String,
@@ -887,7 +887,7 @@ pub fn lsp_code_actions(
     Ok(parse_code_actions(&result))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn lsp_execute_command(
     state: State<'_, LspState>,
     command: String,
@@ -904,7 +904,7 @@ pub fn lsp_execute_command(
     Ok(true)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn lsp_inlay_hints(state: State<'_, LspState>, uri: String) -> Result<Vec<InlayHintOut>, String> {
     let inner = ensure_inner(&state)?;
     let uri = uri_from_path(&uri);
@@ -917,7 +917,7 @@ pub fn lsp_inlay_hints(state: State<'_, LspState>, uri: String) -> Result<Vec<In
     Ok(parse_inlay_hints(&result))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn lsp_prepare_rename(
     state: State<'_, LspState>,
     uri: String,
@@ -948,7 +948,7 @@ pub fn lsp_prepare_rename(
     Ok(Some(PrepareRenameOut { range, placeholder }))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn lsp_rename_symbol(
     state: State<'_, LspState>,
     uri: String,
@@ -972,6 +972,30 @@ pub fn lsp_rename_symbol(
     )?;
     let result = wait_response(rx, 5000)?;
     Ok(rename_edits_from_workspace_edit(&result))
+}
+
+/// Ediciones para formatear el documento según `.clang-format` (o el estilo por defecto de clangd).
+#[tauri::command(async)]
+pub fn lsp_format(
+    state: State<'_, LspState>,
+    uri: String,
+    tab_size: u32,
+    insert_spaces: bool,
+) -> Result<Vec<RenameEditOut>, String> {
+    let inner = ensure_inner(&state)?;
+    let uri = uri_from_path(&uri);
+    let rx = send_request(
+        &inner,
+        "textDocument/formatting",
+        json!({
+            "textDocument": {"uri": uri},
+            "options": {"tabSize": tab_size, "insertSpaces": insert_spaces}
+        }),
+    )?;
+    let result = wait_response(rx, 5000)?;
+    let mut out = Vec::new();
+    push_rename_edits(&mut out, &uri, result.as_array());
+    Ok(out)
 }
 
 #[tauri::command]

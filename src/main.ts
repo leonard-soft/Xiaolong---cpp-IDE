@@ -24,6 +24,9 @@ import {
 } from "./editor/projectSettings";
 import { onTaskOutput, runTask, sendTaskInput, stopTask, type TaskId, type TaskOutputEvent } from "./editor/taskRunner";
 import { ProblemCollector, resolveProblemPath, type Problem } from "./editor/problemMatchers";
+import { listProjectFiles, ProjectSearch, relativePath } from "./editor/projectSearch";
+import { loadSession, saveSession } from "./editor/session";
+import { TerminalPanel } from "./editor/terminal";
 import { renderOutline, renderSymbolSearchResults, type SymbolTarget } from "./editor/symbols";
 import { basename, createFile, createFolder, dirname, extname, fileIcon, isTextLike, languageNameForPath, listDir, pathFromUri, pickFolder, readFile, removePath, renamePath, writeFile, type FsEntry } from "./editor/workspace";
 import type { EditorSettings, FindMatch } from "./editor/types";
@@ -61,6 +64,9 @@ class EditorApp {
   private outlineEl = this.mustGet<HTMLElement>("#outline");
 
   private settings: EditorSettings;
+  private terminal: TerminalPanel;
+  private projectSearch: ProjectSearch;
+  private historyCompartment = new Compartment();
   private indentCompartment = new Compartment();
   private enterKeymapCompartment = new Compartment();
   private bracketCompartment = new Compartment();
@@ -140,6 +146,15 @@ class EditorApp {
     this.stickyScroll = new StickyScroll(this.mustGet<HTMLElement>("#sticky-scroll"));
     this.minimap = new Minimap(this.mustGet<HTMLElement>("#minimap"));
     this.lsp = new LspClient();
+    this.terminal = new TerminalPanel(
+      this.mustGet<HTMLElement>("#terminal-panel"),
+      this.mustGet<HTMLElement>("#terminal-host"),
+      (message) => this.setStatus(message),
+    );
+    this.projectSearch = new ProjectSearch(
+      this.mustGet<HTMLElement>("#project-search-overlay"),
+      (path, line, character) => void this.navigateToUri(path, line, character),
+    );
 
     const host = this.mustGet<HTMLElement>("#editor-host");
 
@@ -176,7 +191,7 @@ class EditorApp {
           this.wordHighlightCompartment.of(this.wordHighlightExtensions()),
           this.inlayHintsCompartment.of(this.inlayHintsExtensions()),
           diagnosticsField, ...lspHoverExtension(this.lsp),
-          history(), highlightActiveLine(), highlightSelectionMatches(),
+          this.historyCompartment.of(history()), highlightActiveLine(), highlightSelectionMatches(),
           cpp(), syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
           this.enterKeymapCompartment.of(this.enterKeymapExtension()),
           this.commentCompartment.of(this.commentExtensions()),
@@ -226,6 +241,35 @@ class EditorApp {
     this.renderEmptyEditorState();
     this.setStatus("Listo · abre una carpeta para empezar");
     this.syncTaskInputsFromSettings();
+    void this.restoreSession();
+  }
+
+  private async restoreSession(): Promise<void> {
+    const session = loadSession();
+    if (session?.root) {
+      try {
+        await listDir(session.root);
+        await this.openWorkspace(session.root);
+        for (const path of session.files) {
+          try {
+            const content = await readFile(path);
+            if (this.openFiles.some((f) => f.path === path)) continue;
+            this.openFiles.push({ path, name: basename(path), content, savedContent: content, scrollTop: 0 });
+          } catch { /* el archivo ya no existe */ }
+        }
+        const active = this.openFiles.find((f) => f.path === session.active) ?? this.openFiles[0];
+        if (active && !this.activePath) this.switchToFile(active.path);
+      } catch { /* la carpeta ya no existe */ }
+    }
+    this.sessionReady = true;
+    this.rememberSession();
+  }
+
+  private sessionReady = false;
+
+  private rememberSession(): void {
+    if (!this.sessionReady) return;
+    saveSession({ root: this.workspaceRoot, files: this.openFiles.map((f) => f.path), active: this.activePath });
   }
 
   private mustGet<T extends Element>(selector: string): T {
@@ -482,6 +526,7 @@ class EditorApp {
 
   private async openWorkspace(folder: string): Promise<void> {
     this.workspaceRoot = folder;
+    this.rememberSession();
     this.expandedDirs.clear();
     this.expandedDirs.add(folder);
     await this.renderFileTree();
@@ -633,6 +678,9 @@ class EditorApp {
       selection: { anchor: 0 },
       scrollIntoView: false,
     });
+    // El historial es del archivo anterior: deshacer mezclaría el contenido de ambos.
+    this.view.dispatch({ effects: this.historyCompartment.reconfigure([]) });
+    this.view.dispatch({ effects: this.historyCompartment.reconfigure(history()) });
     // restore scroll after DOM update
     requestAnimationFrame(() => { this.view.scrollDOM.scrollTop = next.scrollTop; this.stickyScroll.update(); this.minimap.render(); this.minimap.scheduleSync(); });
     this.fileNameEl.textContent = next.name;
@@ -698,6 +746,7 @@ class EditorApp {
   }
 
   private renderTabs(): void {
+    this.rememberSession();
     this.tabsEl.innerHTML = "";
     for (const file of this.openFiles) {
       const tab = document.createElement("div");
@@ -788,6 +837,10 @@ class EditorApp {
       { id: "find", label: "Buscar en archivo", category: "Editor", shortcut: "Ctrl+F", run: () => this.openFindBar(false) },
       { id: "replace", label: "Buscar y reemplazar", category: "Editor", shortcut: "Ctrl+H", run: () => this.openFindBar(true) },
       { id: "goto-line", label: "Ir a línea", category: "Editor", shortcut: "Ctrl+G", run: () => { /* handled by command dispatch in CM; focus hint */ this.setStatus("Usa Ctrl+G en el editor"); this.view.focus(); } },
+      { id: "format", label: "Formatear documento", category: "Editor", shortcut: "Shift+Alt+F", run: () => void this.formatDocument() },
+      { id: "quick-open", label: "Abrir archivo por nombre", category: "Archivo", shortcut: "Ctrl+P", run: () => void this.openQuickOpen() },
+      { id: "project-search", label: "Buscar en el proyecto", category: "Proyecto", shortcut: "Ctrl+Shift+F", run: () => this.openProjectSearch() },
+      { id: "toggle-terminal", label: "Mostrar / ocultar terminal", category: "Vista", shortcut: "Ctrl+J", run: () => this.toggleTerminal() },
       { id: "fold-all", label: "Plegar todo", category: "Editor", shortcut: "Ctrl+Alt+[", run: () => { foldAll(this.view); this.setStatus("Todos los bloques plegados"); } },
       { id: "unfold-all", label: "Desplegar todo", category: "Editor", shortcut: "Ctrl+Alt+]", run: () => { unfoldAll(this.view); this.setStatus("Todos los bloques desplegados"); } },
 
@@ -861,11 +914,39 @@ class EditorApp {
   }
 
   private openPalette(): void {
+    this.showPalette(this.buildPaletteCommands(), "PALETA DE COMANDOS", "Buscar acción o comando...");
+  }
+
+  private async openQuickOpen(): Promise<void> {
+    const root = this.workspaceRoot;
+    if (!root) { this.setStatus("Abre una carpeta para buscar archivos"); return; }
+    try {
+      const files = (await listProjectFiles(root)).filter(isTextLike);
+      this.showPalette(
+        files.map((path) => ({ id: path, label: relativePath(path, root), category: "Archivo", run: () => void this.openFile(path) })),
+        "ABRIR ARCHIVO",
+        "Nombre del archivo...",
+      );
+    } catch (err) {
+      this.setStatus(`No se pudieron listar los archivos: ${String(err)}`);
+    }
+  }
+
+  private openProjectSearch(): void {
+    if (!this.workspaceRoot) { this.setStatus("Abre una carpeta para buscar en el proyecto"); return; }
+    const { from, to } = this.view.state.selection.main;
+    const selected = this.view.state.sliceDoc(from, Math.min(to, from + 120));
+    this.projectSearch.open(this.workspaceRoot, selected.includes("\n") ? "" : selected);
+  }
+
+  private showPalette(commands: PaletteCommand[], title: string, placeholder: string): void {
     this.closeCommands();
     this.settingsOverlay.classList.add("hidden");
     const overlay = this.mustGet<HTMLElement>("#palette-overlay");
     const input = this.mustGet<HTMLInputElement>("#palette-input");
-    this.paletteCommands = this.buildPaletteCommands();
+    this.paletteCommands = commands;
+    this.mustGet<HTMLElement>("#palette-title").textContent = title;
+    input.placeholder = placeholder;
     input.value = "";
     overlay.classList.remove("hidden");
     this.paletteIndex = 0;
@@ -888,7 +969,7 @@ class EditorApp {
       if (m) scored.push({ cmd, score: m.score, indices: this.fuzzyScore(query, cmd.label)?.indices ?? [] });
     }
     scored.sort((a, b) => b.score - a.score || a.cmd.label.localeCompare(b.cmd.label));
-    this.paletteFiltered = scored.map((s) => s.cmd);
+    this.paletteFiltered = scored.slice(0, 200).map((s) => s.cmd);
     // store indices for rendering by attaching a weak map-like side channel: recompute per item
     this.paletteIndex = Math.min(this.paletteIndex, Math.max(0, this.paletteFiltered.length - 1));
     if (this.paletteFiltered.length === 0) this.paletteIndex = 0;
@@ -926,7 +1007,7 @@ class EditorApp {
     if (this.paletteFiltered.length === 0) {
       const empty = document.createElement("div");
       empty.className = "palette-empty";
-      empty.textContent = "No hay comandos que coincidan.";
+      empty.textContent = "Sin coincidencias.";
       list.appendChild(empty);
       return;
     }
@@ -1137,7 +1218,7 @@ class EditorApp {
     this.scheduleInlayHints(150);
     if (status) this.setStatus(status);
   }
-  private applyVisualSettings(): void { this.stickyScroll.setEnabled(this.settings.stickyScroll); this.minimap.setEnabled(this.settings.minimap); }
+  private applyVisualSettings(): void { this.terminal.refreshTheme(); this.stickyScroll.setEnabled(this.settings.stickyScroll); this.minimap.setEnabled(this.settings.minimap); }
 
   /** Estado detallado del editor, ahora dentro del panel de Comandos. */
   private renderCommandsStatus(): void {
@@ -1260,6 +1341,9 @@ class EditorApp {
     this.inlayHintsCheckbox.addEventListener("change", () => { this.settings.inlayHints = this.inlayHintsCheckbox.checked; this.applySettings(this.settings.inlayHints ? "Inlay hints activados" : "Inlay hints desactivados"); });
 
     // Build / tasks panel
+    on("#btn-toggle-terminal", () => this.toggleTerminal());
+    on("#btn-terminal-close", () => this.toggleTerminal());
+    on("#btn-terminal-restart", () => void this.terminal.restart(this.workspaceRoot));
     on("#btn-toggle-build", () => this.toggleBuildPanel());
     on("#btn-build-default", () => void this.runDefaultTask());
     on("#btn-build-configure", () => void this.executeTask("configure"));
@@ -1337,8 +1421,11 @@ class EditorApp {
     }
     if (event.key === "F1") { event.preventDefault(); if (commandsOpen) this.closeCommands(); else this.openCommands(); return; }
     if (mod && !event.shiftKey && event.key === "`") { event.preventDefault(); this.toggleBuildPanel(); return; }
+    if (mod && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "j") { event.preventDefault(); event.stopPropagation(); this.toggleTerminal(); return; }
+    // El resto de atajos (Ctrl+R, Ctrl+O, F2…) pertenecen a la shell o al programa que corre en ella.
+    if ((event.target as Element | null)?.closest?.("#terminal-panel")) return;
     if (settingsOpen || commandsOpen || paletteOpen) return;
-    const modalOpen = ["#rename-overlay", "#new-item-overlay", "#lsp-results-overlay", "#symbol-search-overlay", "#symbol-rename-overlay", "#code-actions-overlay", "#new-project-overlay", "#project-config-overlay"].some((sel) => {
+    const modalOpen = ["#rename-overlay", "#new-item-overlay", "#lsp-results-overlay", "#symbol-search-overlay", "#symbol-rename-overlay", "#code-actions-overlay", "#new-project-overlay", "#project-config-overlay", "#project-search-overlay"].some((sel) => {
       const el = document.querySelector(sel);
       return !!el && !el.classList.contains("hidden");
     });
@@ -1366,9 +1453,12 @@ class EditorApp {
       }
       return;
     }
+    if (event.shiftKey && event.altKey && !mod && event.code === "KeyF") { event.preventDefault(); void this.formatDocument(); return; }
     if (!mod) return;
     const key = event.key.toLowerCase();
-    if (key === "f") { event.preventDefault(); this.openFindBar(false); }
+    if (key === "f" && event.shiftKey) { event.preventDefault(); this.openProjectSearch(); }
+    else if (key === "p") { event.preventDefault(); void this.openQuickOpen(); }
+    else if (key === "f") { event.preventDefault(); this.openFindBar(false); }
     else if (key === "h") { event.preventDefault(); this.openFindBar(true); }
     else if (key === "s") { event.preventDefault(); void this.saveActiveFile(); }
     else if (key === "o" && event.shiftKey) { event.preventDefault(); this.openSymbolSearch(""); }
@@ -1876,7 +1966,18 @@ class EditorApp {
     else if (initial) void this.executeTask(initial);
   }
 
+  private toggleTerminal(): void {
+    if (this.terminal.isVisible()) {
+      this.terminal.hide();
+      this.view.focus();
+      return;
+    }
+    this.mustGet<HTMLElement>("#build-panel").classList.add("hidden");
+    void this.terminal.show(this.workspaceRoot);
+  }
+
   private showBuildPanel(): void {
+    this.terminal.hide();
     this.mustGet<HTMLElement>("#build-panel").classList.remove("hidden");
   }
 
@@ -1887,8 +1988,12 @@ class EditorApp {
 
   private toggleBuildPanel(): void {
     const panel = this.mustGet<HTMLElement>("#build-panel");
-    panel.classList.toggle("hidden");
-    if (!panel.classList.contains("hidden")) void this.ensureTaskListener();
+    if (panel.classList.contains("hidden")) {
+      this.showBuildPanel();
+      void this.ensureTaskListener();
+    } else {
+      panel.classList.add("hidden");
+    }
   }
 
   private async ensureTaskListener(): Promise<void> {
@@ -2242,6 +2347,28 @@ class EditorApp {
   // -------------------------
   // Rename de símbolos (LSP)
   // -------------------------
+
+  private async formatDocument(): Promise<void> {
+    if (!this.getActiveFile()) { this.setStatus("Abre un archivo para formatearlo"); return; }
+    if (!this.lsp.isReady() || !this.lsp.getUri()) { this.setStatus("clangd no está activo para este archivo; no se puede formatear"); return; }
+    await this.lsp.flushChanges();
+    const doc = this.view.state.doc;
+    try {
+      const edits = await this.lsp.format(this.settings.tabSize, this.settings.indentStyle === "spaces");
+      if (this.view.state.doc !== doc) { this.setStatus("El documento cambió mientras se formateaba; inténtalo de nuevo"); return; }
+      if (edits.length === 0) { this.setStatus("El documento ya está formateado"); return; }
+      const content = doc.toString();
+      const changes = edits.map((edit) => ({
+        from: this.offsetAt(content, edit.range.start.line, edit.range.start.character),
+        to: this.offsetAt(content, edit.range.end.line, edit.range.end.character),
+        insert: edit.new_text,
+      }));
+      this.view.dispatch({ changes });
+      this.setStatus("Documento formateado");
+    } catch (err) {
+      this.setStatus(`No se pudo formatear: ${String(err)}`);
+    }
+  }
 
   private offsetAt(content: string, lineZero: number, character: number): number {
     const lines = content.split("\n");

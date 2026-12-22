@@ -27,6 +27,7 @@
           <button id="btn-reload" class="btn btn-ghost" title="Recargar desde disco">Recargar</button>
           <button id="btn-find" class="btn btn-ghost" title="Buscar (Ctrl+F)">Buscar</button>
           <button id="btn-toggle-build" class="btn btn-ghost" title="Mostrar/Ocultar salida de build">Salida</button>
+          <button id="btn-toggle-terminal" class="btn btn-ghost" title="Mostrar/Ocultar terminal (Ctrl+J)">Terminal</button>
           <button id="btn-commands" class="btn btn-ghost" title="Ver comandos y atajos (F1)">Comandos</button>
           <button id="btn-settings" class="btn btn-ghost" title="Ajustes del editor">Ajustes</button>
         </div>
@@ -154,6 +155,16 @@
               <span aria-hidden="true">›</span>
               <input id="task-input" class="settings-input" type="text" aria-label="Entrada del programa" placeholder="Entrada del programa (Enter envía, Ctrl+D cierra la entrada)" spellcheck="false" autocomplete="off" />
             </div>
+          </section>
+          <section id="terminal-panel" class="build-panel hidden" aria-label="Terminal">
+            <div class="build-panel-header">
+              <span class="panel-title">TERMINAL</span>
+              <div class="build-panel-actions">
+                <button id="btn-terminal-restart" class="icon-btn" title="Reiniciar terminal en la carpeta del proyecto">↻</button>
+                <button id="btn-terminal-close" class="icon-btn" title="Ocultar terminal">×</button>
+              </div>
+            </div>
+            <div id="terminal-host" class="terminal-host"></div>
           </section>
         </main>
       </div>
@@ -321,6 +332,10 @@
               <li><kbd>Ctrl</kbd>+<kbd>Espacio</kbd> <span>Abrir snippets C++</span></li>
               <li><kbd>Tab</kbd> / <kbd>Shift</kbd>+<kbd>Tab</kbd> <span>Campos de snippet</span></li>
               <li><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd> <span>Paleta de comandos</span></li>
+              <li><kbd>Ctrl</kbd>+<kbd>P</kbd> <span>Abrir archivo por nombre</span></li>
+              <li><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd> <span>Buscar en el proyecto</span></li>
+              <li><kbd>Shift</kbd>+<kbd>Alt</kbd>+<kbd>F</kbd> <span>Formatear documento</span></li>
+              <li><kbd>Ctrl</kbd>+<kbd>J</kbd> <span>Mostrar / ocultar terminal</span></li>
               <li><kbd>F1</kbd> <span>Mostrar / ocultar comandos</span></li>
               <li><kbd>F5</kbd> <span>Ejecutar tarea por defecto</span></li>
               <li><kbd>Ctrl</kbd>+<kbd>`</kbd> <span>Mostrar / ocultar salida de build</span></li>
@@ -589,6 +604,26 @@
         </div>
       </div>
 
+      <div id="project-search-overlay" class="modal-overlay hidden">
+        <div class="settings-dialog symbol-dialog" role="dialog" aria-modal="true" aria-labelledby="project-search-title">
+          <div class="settings-header">
+            <span id="project-search-title" class="settings-title">BUSCAR EN EL PROYECTO</span>
+            <button id="btn-project-search-close" class="icon-btn" title="Cerrar (Esc)">×</button>
+          </div>
+          <div class="goto-body">
+            <div class="find-input-wrap goto-input-wrap">
+              <span class="find-icon" aria-hidden="true">⌕</span>
+              <input id="project-search-input" class="find-input" type="text" aria-label="Texto a buscar" placeholder="Buscar texto en todos los archivos" spellcheck="false" autocomplete="off" />
+            </div>
+            <label class="settings-check"><input id="project-search-case" type="checkbox" /><span>Distinguir mayúsculas y minúsculas</span></label>
+            <div id="project-search-hint" class="goto-hint" aria-live="polite"></div>
+            <div id="project-search-results" class="symbol-search-results"></div>
+          </div>
+          <div class="settings-footer">
+            <span class="settings-note">↑/↓ navegar · Enter ir · Esc cerrar</span>
+          </div>
+        </div>
+      </div>
       <div id="symbol-search-overlay" class="modal-overlay hidden">
         <div class="settings-dialog symbol-dialog" role="dialog" aria-modal="true" aria-labelledby="symbol-search-title">
           <div class="settings-header">

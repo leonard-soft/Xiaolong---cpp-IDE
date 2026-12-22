@@ -1796,6 +1796,12 @@ kbd {
   flex: 1;
   min-height: 0;
 }
+.terminal-host {
+  flex: 1;
+  min-height: 0;
+  padding: 6px 0 6px 10px;
+  background: var(--bg-editor);
+}
 .task-input-row {
   display: flex;
   align-items: center;

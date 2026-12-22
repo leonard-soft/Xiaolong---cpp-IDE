@@ -182,8 +182,16 @@ export class LspClient {
   getDiagnostics(): LspDiagnostic[] { return this.lastDiagnostics; }
   isReady(): boolean { return this.started && this.ready; }
 
+  private starting: Promise<void> | null = null;
+
+  /** Las llamadas simultáneas comparten el mismo arranque. */
   async start(rootPath?: string): Promise<void> {
     if (this.started) return;
+    this.starting ??= this.connect(rootPath).finally(() => { this.starting = null; });
+    await this.starting;
+  }
+
+  private async connect(rootPath?: string): Promise<void> {
     try {
       const u1 = await listen<DiagnosticPayload>("lsp://diagnostics", (event) => {
         const payload = event.payload;
@@ -371,11 +379,17 @@ export class LspClient {
         uri: this.uri,
         line,
         character,
-        new_name: newName,
+        newName,
       })) ?? [];
     } catch {
       return [];
     }
+  }
+
+  /** Ediciones para formatear el documento activo; lanza si clangd falla. */
+  async format(tabSize: number, insertSpaces: boolean): Promise<LspRenameEdit[]> {
+    if (!this.started || !this.ready || !this.uri) return [];
+    return await invoke<LspRenameEdit[]>("lsp_format", { uri: this.uri, tabSize, insertSpaces });
   }
 
   /** Code actions / quick fixes disponibles en la posición (diagnósticos opcionales). */
