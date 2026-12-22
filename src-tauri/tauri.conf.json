@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "cpp-ide-tauri",
+  "productName": "Xiaolong",
   "version": "0.1.0",
   "identifier": "com.archwaifu.cppide",
   "build": {
@@ -28,6 +28,15 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "category": "DeveloperTool",
+    "license": "MIT",
+    "shortDescription": "IDE para C++",
+    "longDescription": "IDE para C++ con clangd, depurador, terminal y Git integrados.",
+    "homepage": "https://github.com/leonard-soft/Xiaolong---cpp-IDE",
+    "linux": {
+      "deb": { "section": "devel", "recommends": ["git", "g++", "clangd", "gdb", "cmake"] },
+      "rpm": { "recommends": ["git", "gcc-c++", "clang-tools-extra", "gdb", "cmake"] }
+    },
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
