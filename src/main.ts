@@ -1,3 +1,5 @@
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { confirm } from "@tauri-apps/plugin-dialog";
 import { Compartment, EditorState, type Extension } from "@codemirror/state";
 import { EditorView, keymap, lineNumbers, highlightActiveLineGutter, highlightActiveLine, drawSelection, rectangularSelection, crosshairCursor } from "@codemirror/view";
 import { defaultKeymap, history, historyKeymap, indentWithTab, insertNewline, insertNewlineAndIndent, moveLineUp, moveLineDown, copyLineDown, deleteLine, toggleLineComment, toggleBlockComment, toggleComment, addCursorAbove, addCursorBelow, selectLine } from "@codemirror/commands";
@@ -447,12 +449,12 @@ class EditorApp {
   }
 
   private async deleteTreeEntry(entry: FsEntry): Promise<void> {
-    const ok = window.confirm(`¿Eliminar "${entry.name}"?${entry.is_dir ? " (carpeta completa)" : ""}`);
+    const ok = await confirm(`¿Eliminar "${entry.name}"?${entry.is_dir ? " (carpeta completa)" : ""}`);
     if (!ok) return;
     try {
       if (this.activePath && (this.activePath === entry.path || (entry.is_dir && this.activePath.startsWith(entry.path + "/")))) {
         const open = this.openFiles.find((f) => f.path === this.activePath) ?? null;
-        if (open) this.closeFile(open.path);
+        if (open) await this.closeFile(open.path, true);
         else { this.activePath = null; this.renderEmptyEditorState(); }
       }
       this.openFiles = this.openFiles.filter((f) => f.path !== entry.path && !(entry.is_dir && f.path.startsWith(entry.path + "/")));
@@ -662,18 +664,19 @@ class EditorApp {
     active.content = this.view.state.doc.toString();
   }
 
-  private closeFile(path: string): void {
-    const idx = this.openFiles.findIndex((f) => f.path === path);
-    if (idx === -1) return;
-    const file = this.openFiles[idx]!;
-    if (file.content !== file.savedContent) {
-      const ok = window.confirm(`"${file.name}" tiene cambios sin guardar. ¿Cerrar de todos modos?`);
+  private async closeFile(path: string, discardChanges = false): Promise<void> {
+    const file = this.openFiles.find((f) => f.path === path);
+    if (!file) return;
+    if (!discardChanges && file.content !== file.savedContent) {
+      const ok = await confirm(`"${file.name}" tiene cambios sin guardar. ¿Cerrar de todos modos?`);
       if (!ok) return;
     }
     const wasActive = this.activePath === path;
     this.openFiles.splice(idx, 1);
     if (wasActive) {
       const next = this.openFiles[idx] ?? this.openFiles[idx - 1] ?? null;
+    const idx = this.openFiles.indexOf(file);
+    if (idx === -1) return;
       this.activePath = null;
       if (next) this.switchToFile(next.path);
       else {
@@ -710,7 +713,7 @@ class EditorApp {
       close.className = "tab-close";
       close.textContent = "×";
       close.title = "Cerrar";
-      close.addEventListener("click", (e) => { e.stopPropagation(); this.closeFile(file.path); });
+      close.addEventListener("click", (e) => { e.stopPropagation(); void this.closeFile(file.path); });
 
       tab.addEventListener("click", () => this.switchToFile(file.path));
       tab.append(dot, label, dirty, close);
@@ -738,8 +741,8 @@ class EditorApp {
     const active = this.getActiveFile();
     if (!active) { this.setStatus("No hay archivo activo para recargar"); return; }
     if (active.content !== active.savedContent) {
-      const ok = window.confirm(`"${active.name}" tiene cambios sin guardar. ¿Recargar desde disco y perder cambios?`);
-      if (!ok) return;
+      const ok = await confirm(`"${active.name}" tiene cambios sin guardar. ¿Recargar desde disco y perder cambios?`);
+      if (!ok || this.getActiveFile() !== active) return;
     }
     try {
       const content = await readFile(active.path);
@@ -1289,6 +1292,12 @@ class EditorApp {
       const line = this.view.state.doc.lineAt(pos);
       const ok = await this.lsp.goTo("definition", { line: line.number - 1, character: pos - line.from });
       if (ok) event.preventDefault();
+    void getCurrentWindow().onCloseRequested(async (event) => {
+      const unsaved = this.openFiles.filter((f) => f.content !== f.savedContent).map((f) => f.name);
+      if (unsaved.length === 0) return;
+      const ok = await confirm(`Hay cambios sin guardar en: ${unsaved.join(", ")}. ¿Salir y perderlos?`);
+      if (!ok) event.preventDefault();
+    });
     });
   }
 
