@@ -100,6 +100,37 @@
               <button id="btn-git-commit" class="btn btn-small btn-primary git-commit" type="button" title="Crear un commit con los archivos preparados">Commit</button>
               <div id="git-lists" class="git-lists"></div>
             </div>
+            <section id="github-account" aria-label="Cuenta de GitHub">
+              <div class="git-section">GitHub</div>
+              <div id="github-error" class="git-error hidden" role="alert"></div>
+              <div id="github-signed-out" class="hidden">
+                <p class="git-empty">Conecta tu cuenta para clonar, traer y subir sin configurar claves.</p>
+                <button id="btn-github-connect" class="btn btn-small btn-primary git-commit" type="button">Conectar con GitHub</button>
+                <button id="btn-github-show-token" class="git-action" type="button">Usar un token</button>
+                <form id="github-token-form" class="hidden">
+                  <div class="git-toolbar">
+                    <input id="github-token" class="settings-input" type="password" aria-label="Token de GitHub" placeholder="Pega tu token" autocomplete="off" required />
+                    <button id="btn-github-token" class="btn btn-small btn-primary" type="submit">Conectar</button>
+                  </div>
+                  <button id="btn-github-new-token" class="git-action" type="button" title="Abre GitHub con los permisos ya marcados">Crear un token en GitHub</button>
+                </form>
+              </div>
+              <div id="github-waiting" class="hidden">
+                <p class="git-empty">Escribe este código en GitHub:</p>
+                <output id="github-code" class="github-code"></output>
+                <div class="git-toolbar">
+                  <button id="btn-github-open" class="btn btn-small btn-primary" type="button" title="Copia el código y abre GitHub en el navegador">Abrir GitHub</button>
+                  <button id="btn-github-cancel" class="btn btn-small" type="button">Cancelar</button>
+                </div>
+              </div>
+              <div id="github-signed-in" class="hidden">
+                <p class="git-empty">Conectado como <strong id="github-login"></strong></p>
+                <div class="git-toolbar">
+                  <button id="btn-github-clone" class="btn btn-small" type="button" title="Clonar un repositorio de tu cuenta">Clonar</button>
+                  <button id="btn-github-sign-out" class="btn btn-small" type="button">Desconectar</button>
+                </div>
+              </div>
+            </section>
           </div>
         </aside>
 

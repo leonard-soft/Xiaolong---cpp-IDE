@@ -3,8 +3,8 @@ import { open } from "@tauri-apps/plugin-dialog";
 
 export type FsEntry = { name: string; path: string; is_dir: boolean };
 
-export async function pickFolder(): Promise<string | null> {
-  const selected = await open({ directory: true, multiple: false, title: "Abrir carpeta" });
+export async function pickFolder(title = "Abrir carpeta"): Promise<string | null> {
+  const selected = await open({ directory: true, multiple: false, title });
   if (typeof selected === "string") return selected;
   return null;
 }

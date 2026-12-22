@@ -1,7 +1,9 @@
+use crate::github::GithubState;
 use serde::Serialize;
 use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
+use tauri::State;
 
 const MAX_DIFF: usize = 1024 * 1024;
 
@@ -28,9 +30,12 @@ pub struct GitStatus {
     pub files: Vec<GitFile>,
 }
 
-fn git(root: &str, args: &[&str], input: Option<&str>) -> Result<Output, String> {
+type Env = [(String, String)];
+
+fn git(root: &str, args: &[&str], input: Option<&str>, env: &Env) -> Result<Output, String> {
     let mut child = Command::new("git")
         .args(args)
+        .envs(env.iter().map(|(key, value)| (key, value)))
         .current_dir(root)
         // Las rutas llegan de `git status`: `*` o `:` en un nombre no son patrones.
         .env("GIT_LITERAL_PATHSPECS", "1")
@@ -56,7 +61,11 @@ fn failure(output: &Output) -> String {
 }
 
 fn run(root: &str, args: &[&str]) -> Result<String, String> {
-    let output = git(root, args, None)?;
+    run_with_env(root, args, &[])
+}
+
+fn run_with_env(root: &str, args: &[&str], env: &Env) -> Result<String, String> {
+    let output = git(root, args, None, env)?;
     if !output.status.success() { return Err(failure(&output)); }
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
@@ -139,7 +148,7 @@ pub fn git_diff(root: String, path: String, staged: bool, untracked: bool) -> Re
         if staged { args.push("--cached"); }
         args.extend(["--", &path]);
     }
-    let output = git(&root, &args, None)?;
+    let output = git(&root, &args, None, &[])?;
     // Con --no-index el código 1 solo significa que hay diferencias.
     if !output.status.success() && !(untracked && output.status.code() == Some(1)) {
         return Err(failure(&output));
@@ -170,7 +179,7 @@ pub fn git_discard(root: String, path: String, untracked: bool) -> Result<(), St
 #[tauri::command(async)]
 pub fn git_commit(root: String, message: String) -> Result<(), String> {
     if message.trim().is_empty() { return Err("Escribe un mensaje para el commit".to_string()); }
-    let output = git(&root, &["commit", "-q", "-F", "-"], Some(&message))?;
+    let output = git(&root, &["commit", "-q", "-F", "-"], Some(&message), &[])?;
     if output.status.success() { Ok(()) } else { Err(failure(&output)) }
 }
 
@@ -198,20 +207,39 @@ pub fn git_switch(root: String, branch: String, create: bool) -> Result<(), Stri
 }
 
 #[tauri::command(async)]
-pub fn git_push(root: String, has_upstream: bool) -> Result<(), String> {
-    if has_upstream { return run(&root, &["push"]).map(|_| ()); }
-    let remotes = run(&root, &["remote"])?;
+pub fn git_push(github: State<'_, GithubState>, root: String, has_upstream: bool) -> Result<(), String> {
+    push(&root, has_upstream, &github.git_env())
+}
+
+fn push(root: &str, has_upstream: bool, env: &Env) -> Result<(), String> {
+    if has_upstream { return run_with_env(root, &["push"], env).map(|_| ()); }
+    let remotes = run(root, &["remote"])?;
     let remote = remotes
         .lines()
         .find(|name| *name == "origin")
         .or_else(|| remotes.lines().next())
         .ok_or_else(|| "El repositorio no tiene un remoto. Añade uno con: git remote add origin <url>".to_string())?;
-    run(&root, &["push", "-u", remote, "HEAD"]).map(|_| ())
+    run_with_env(root, &["push", "-u", remote, "HEAD"], env).map(|_| ())
 }
 
 #[tauri::command(async)]
-pub fn git_pull(root: String) -> Result<(), String> {
-    run(&root, &["pull", "--ff-only"]).map(|_| ())
+pub fn git_pull(github: State<'_, GithubState>, root: String) -> Result<(), String> {
+    run_with_env(&root, &["pull", "--ff-only"], &github.git_env()).map(|_| ())
+}
+
+/// Clona `url` en una carpeta nueva dentro de `parent` y devuelve su ruta.
+#[tauri::command(async)]
+pub fn git_clone(github: State<'_, GithubState>, url: String, parent: String) -> Result<String, String> {
+    clone(&url, &parent, &github.git_env())
+}
+
+fn clone(url: &str, parent: &str, env: &Env) -> Result<String, String> {
+    let name = url.trim_end_matches('/').rsplit(['/', ':']).next().unwrap_or("").trim_end_matches(".git");
+    if name.is_empty() || name == "." || name == ".." { return Err("La dirección del repositorio no es válida".to_string()); }
+    let target = Path::new(parent).join(name);
+    if target.exists() { return Err(format!("Ya existe la carpeta '{}'", target.display())); }
+    run_with_env(parent, &["clone", "-q", "--", url, name], env)?;
+    Ok(target.to_string_lossy().to_string())
 }
 
 #[tauri::command(async)]
@@ -273,9 +301,14 @@ mod tests {
         assert!(git_diff(root.clone(), file.clone(), true, false).unwrap().contains("+uno"));
 
         git_commit(root.clone(), "feat: añade \"a\"\n\ncuerpo".into()).unwrap();
-        assert!(git_push(root.clone(), false).unwrap_err().contains("remoto"));
+        assert!(push(&root, false, &[]).unwrap_err().contains("remoto"));
         run(&root, &["remote", "add", "origin", &remote.to_string_lossy()]).unwrap();
-        git_push(root.clone(), false).unwrap();
+        push(&root, false, &[]).unwrap();
+        let copies = base.join("copias");
+        fs::create_dir_all(&copies).unwrap();
+        let (url, copies) = (remote.to_string_lossy().to_string(), copies.to_string_lossy().to_string());
+        assert!(Path::new(&clone(&url, &copies, &[]).unwrap()).join(&file).is_file());
+        assert!(clone(&url, &copies, &[]).unwrap_err().contains("Ya existe"));
         assert!(git_status(root.clone()).unwrap().unwrap().upstream.is_some());
 
         fs::write(work.join(&file), "dos\n").unwrap();

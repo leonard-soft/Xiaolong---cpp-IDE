@@ -29,6 +29,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { breakpointExtension, BreakpointStore, setBreakpoints, setStopLine, toggleBreakpointAtCursor } from "./editor/breakpoints";
 import { Debugger } from "./editor/debugger";
 import { GitPanel } from "./editor/gitPanel";
+import { GithubAccount } from "./editor/github";
 import { isCppPath, languageExtension } from "./editor/languages";
 import { signatureHelpExtension } from "./editor/signatureHelp";
 import { listProjectFiles, ProjectSearch, relativePath } from "./editor/projectSearch";
@@ -74,6 +75,7 @@ class EditorApp {
   private terminal: TerminalPanel;
   private projectSearch: ProjectSearch;
   private git: GitPanel;
+  private github: GithubAccount;
   private debug: Debugger;
   private breakpoints = new BreakpointStore();
   private debugLocation: { path: string; line: number } | null = null;
@@ -193,6 +195,14 @@ class EditorApp {
         { id: "\0new", label: "Crear rama nueva…", category: "Git", run: onCreate },
       ], "CAMBIAR DE RAMA", "Nombre de la rama..."),
       showDiffPanel: () => this.showBottomPanel("#diff-panel"),
+    });
+    this.github = new GithubAccount(this.mustGet<HTMLElement>("#github-account"), {
+      setStatus: (message) => this.setStatus(message),
+      pickRepo: (repos, onPick) => this.showPalette(
+        repos.map((repo) => ({ id: repo.name, label: repo.name, category: repo.private ? "Privado" : "Público", run: () => onPick(repo) })),
+        "CLONAR DE GITHUB", "Nombre del repositorio...",
+      ),
+      openFolder: (path) => this.openWorkspace(path),
     });
 
     const host = this.mustGet<HTMLElement>("#editor-host");
@@ -909,7 +919,7 @@ class EditorApp {
       this.mustGet<HTMLElement>(`#sidebar-${name}`).classList.toggle("hidden", name !== view);
       this.mustGet<HTMLElement>(`#tab-${name}`).setAttribute("aria-selected", String(name === view));
     }
-    if (view === "git") void this.git.refresh();
+    if (view === "git") { void this.git.refresh(); void this.github.load(); }
   }
 
   private async reloadActiveFile(): Promise<void> {
@@ -964,6 +974,7 @@ class EditorApp {
       { id: "project-search", label: "Buscar y reemplazar en el proyecto", category: "Proyecto", shortcut: "Ctrl+Shift+F", run: () => this.openProjectSearch() },
       { id: "git-panel", label: "Mostrar panel Git", category: "Git", shortcut: "Ctrl+Shift+G", run: () => this.showSidebar("git") },
       { id: "git-branch", label: "Cambiar de rama", category: "Git", run: () => { this.showSidebar("git"); void this.git.chooseBranch(); } },
+      { id: "github-clone", label: "Clonar repositorio de GitHub", category: "Git", run: () => { this.showSidebar("git"); void this.github.clone(); } },
       { id: "debug-start", label: "Compilar y depurar", category: "Depurador", shortcut: "F6", run: () => void this.startDebugging() },
       { id: "debug-breakpoint", label: "Poner / quitar breakpoint", category: "Depurador", shortcut: "F9", run: () => this.toggleBreakpoint() },
       { id: "debug-stop", label: "Detener la depuración", category: "Depurador", shortcut: "Shift+F5", run: () => void this.debug.stop() },

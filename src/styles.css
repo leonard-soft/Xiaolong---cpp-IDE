@@ -1843,6 +1843,22 @@ body[data-theme$="-light"] .cm-signature strong { color: var(--accent-deep); }
 .git-message { display: block; margin-bottom: 8px; resize: vertical; line-height: 1.45; background: var(--bg-editor); }
 .git-message::placeholder { color: var(--text-muted); }
 .git-commit { width: 100%; }
+.github-code {
+  display: block;
+  margin-bottom: 8px;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-editor);
+  color: var(--text);
+  font-family: "JetBrains Mono", "Fira Code", ui-monospace, monospace;
+  font-size: 18px;
+  letter-spacing: 0.08em;
+  text-align: center;
+  user-select: text;
+}
+#github-token-form .btn { flex: none; }
+#github-login { color: var(--text); overflow-wrap: anywhere; }
 .git-panel button:disabled { opacity: 0.5; cursor: default; }
 .git-section {
   display: flex;
@@ -1891,6 +1907,7 @@ body[data-theme$="-light"] .cm-signature strong { color: var(--accent-deep); }
 .git-action:not(:disabled):hover { background: var(--selection); color: var(--text); }
 .sidebar-tab:focus-visible,
 .git-panel button:focus-visible,
+.git-panel .settings-input:focus-visible,
 .git-message:focus-visible { outline: 2px solid var(--accent-bright); outline-offset: -2px; }
 .diff-output {
   flex: 1;

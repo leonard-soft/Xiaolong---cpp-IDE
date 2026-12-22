@@ -1,6 +1,7 @@
 mod debug;
 mod fs;
 mod git;
+mod github;
 mod lsp;
 mod project;
 mod project_settings;
@@ -9,6 +10,7 @@ mod task_runner;
 mod terminal;
 
 use debug::DebugState;
+use github::GithubState;
 use lsp::LspState;
 use task_runner::TaskState;
 use tauri::Manager;
@@ -23,6 +25,7 @@ pub fn run() {
         .manage(TaskState::default())
         .manage(TerminalState::default())
         .manage(DebugState::default())
+        .manage(GithubState::default())
         .invoke_handler(tauri::generate_handler![
             fs::fs_read_file,
             fs::fs_write_file,
@@ -56,6 +59,14 @@ pub fn run() {
             git::git_push,
             git::git_pull,
             git::git_init,
+            git::git_clone,
+            github::github_session,
+            github::github_device_start,
+            github::github_device_wait,
+            github::github_device_cancel,
+            github::github_use_token,
+            github::github_sign_out,
+            github::github_repos,
             search::project_list_files,
             search::project_search,
             search::project_replace,
