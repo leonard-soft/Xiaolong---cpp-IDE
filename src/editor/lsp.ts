@@ -174,15 +174,15 @@ const LANGUAGES: Record<string, [LspLanguage, string]> = {
   ".js": ["javascript", "javascript"], ".mjs": ["javascript", "javascript"], ".cjs": ["javascript", "javascript"],
   ".jsx": ["javascript", "javascriptreact"], ".ts": ["javascript", "typescript"], ".tsx": ["javascript", "typescriptreact"],
   ".html": ["html", "html"], ".htm": ["html", "html"],
+  // Las celdas de un cuaderno se envían como un solo archivo de Python.
+  ".ipynb": ["python", "python"],
   ".css": ["css", "css"], ".scss": ["css", "scss"], ".less": ["css", "less"],
 };
 
-const INSTALL_HINTS: Record<LspLanguage, string> = {
-  cpp: "clangd",
-  python: "pyright (npm install -g pyright)",
-  javascript: "TypeScript 7 (npm install -g typescript)",
-  html: "vscode-langservers-extracted (npm install -g vscode-langservers-extracted)",
-  css: "vscode-langservers-extracted (npm install -g vscode-langservers-extracted)",
+/** Nombre de cada lenguaje y servidor que descarga el IDE. */
+const SERVERS: Record<LspLanguage, [string, string]> = {
+  cpp: ["C++", "clangd"], python: ["Python", "Pyright"], javascript: ["JavaScript", "TypeScript"],
+  html: ["HTML", "vscode-langservers"], css: ["CSS", "vscode-langservers"],
 };
 
 /** Límite de `lsp_completion`: si se alcanza, puede haber más sugerencias. */
@@ -209,6 +209,10 @@ export class LspClient {
   private view: EditorView | null = null;
   private changeTimer: number | null = null;
   private lastDiagnostics: LspDiagnostic[] = [];
+  /** Cuaderno abierto en el servidor: solo da sugerencias, porque sus posiciones no son las del editor. */
+  private notebookUri: string | null = null;
+  private path: string | null = null;
+  private installing = false;
   onStatus?: (status: LspStatus) => void;
   onDiagnostics?: (summary: string, diagnostics: LspDiagnostic[]) => void;
   /** Navega a un archivo/línea (el host decide si abrir el archivo o cambiar de tab). */
@@ -245,13 +249,15 @@ export class LspClient {
 
   /** Muestra al servidor de su lenguaje el archivo de la vista activa; lo arranca si hace falta. */
   async openDocument(path: string): Promise<void> {
-    const uri = pathToUri(path);
+    const isNotebook = extname(path) === ".ipynb";
+    const uri = pathToUri(isNotebook ? `${path}.py` : path);
     if (this.ready && this.uri && this.sameUri(this.uri, uri)) { await this.pushChange(this.view?.state.doc.toString() ?? ""); return; }
     const [language, languageId] = LANGUAGES[extname(path)] ?? [null, ""];
     const closed = this.closeDocument();
     if (!language) { this.onStatus?.({ state: "none", label: "", detail: "" }); return; }
     const request = this.request;
     this.language = language;
+    this.path = path;
     this.onStatus?.({ state: "starting", label: "Preparando ayuda", detail: "Iniciando el servidor de lenguaje" });
     try {
       await Promise.all([closed, (this.listening ??= this.listen())]);
@@ -264,26 +270,47 @@ export class LspClient {
       if (!server) {
         this.onStatus?.({
           state: "missing",
-          label: language === "cpp" ? "Sin clangd" : "Ayuda básica",
-          detail: `Para más autocompletado y ver errores al escribir, instala ${INSTALL_HINTS[language]}`,
+          label: `Instalar ayuda de ${SERVERS[language][0]}`,
+          detail: `Descarga ${SERVERS[language][1]} para completar código y ver errores al escribir. Solo hace falta una vez`,
         });
         return;
       }
       this.version = 1;
-      this.uri = uri;
-      await invoke("lsp_open", { uri, languageId, version: this.version, text: this.view?.state.doc.toString() ?? "" });
+      if (isNotebook) this.notebookUri = uri; else this.uri = uri;
+      await invoke("lsp_open", { uri, languageId, version: this.version, text: isNotebook ? "" : this.view?.state.doc.toString() ?? "" });
       if (request !== this.request) return;
-      this.ready = true;
+      this.ready = !isNotebook;
       this.onStatus?.({ state: "ready", label: server, detail: `${server} conectado` });
     } catch (err) {
       if (request === this.request) this.onStatus?.({ state: "error", label: "Ayuda básica", detail: `El servidor de lenguaje falló: ${String(err)}` });
     }
   }
 
+  /** Descarga el servidor que falta para el archivo abierto y lo arranca. */
+  async install(): Promise<void> {
+    const { path, language } = this;
+    if (!path || !language || this.installing) return;
+    this.installing = true;
+    const [name, server] = SERVERS[language];
+    const request = this.request;
+    this.onStatus?.({ state: "starting", label: `Descargando ${server}`, detail: `Descargando ${server} para ${name}` });
+    let failure = "";
+    try {
+      await invoke("lsp_install", { uri: pathToUri(path.replace(/\.ipynb$/i, ".py")) });
+    } catch (err) {
+      failure = String(err);
+    }
+    this.installing = false;
+    // Mientras tanto se pudo abrir otro archivo, quizá del mismo lenguaje.
+    const pending = this.path;
+    if (failure && request === this.request) this.onStatus?.({ state: "missing", label: `Instalar ayuda de ${name}`, detail: failure });
+    else if (pending && !this.ready && !this.notebookUri) await this.openDocument(pending);
+  }
+
   async closeDocument(): Promise<void> {
-    const uri = this.uri;
+    const uri = this.uri ?? this.notebookUri;
     this.request += 1;
-    this.uri = null;
+    this.uri = this.notebookUri = this.path = null;
     this.language = null;
     this.ready = false;
     if (this.changeTimer) { window.clearTimeout(this.changeTimer); this.changeTimer = null; }
@@ -318,15 +345,32 @@ export class LspClient {
     const character = pos - line.from;
     const prefix = context.matchBefore(/[A-Za-z_][A-Za-z0-9_]*/);
     try {
-      const items = await invoke<Array<{ label: string; kind?: number; detail?: string; insert_text?: string; insert_text_format?: number }>>("lsp_completion", { uri: this.uri, line: lineNum, character, prefix: prefix?.text ?? "" });
-      if (!items || items.length === 0) return null;
-      const options: Completion[] = items.map((it) => {
-        const isSnippet = it.insert_text_format === 2;
-        const insert = isSnippet ? it.label : (it.insert_text || it.label);
-        return { label: it.label, detail: it.detail, type: mapCompletionKind(it.kind), apply: insert, boost: 50 };
-      });
-      return { from: prefix ? prefix.from : pos, options, ...(items.length < MAX_COMPLETIONS ? { validFor: /^\w*$/ } : {}) };
+      const options = await this.requestCompletions(this.uri, lineNum, character, prefix?.text ?? "");
+      if (options.length === 0) return null;
+      return { from: prefix ? prefix.from : pos, options, ...(options.length < MAX_COMPLETIONS ? { validFor: /^\w*$/ } : {}) };
     } catch { return null; }
+  }
+
+  private async requestCompletions(uri: string, line: number, character: number, prefix: string): Promise<Completion[]> {
+    const items = await invoke<Array<{ label: string; kind?: number; detail?: string; insert_text?: string; insert_text_format?: number }>>("lsp_completion", { uri, line, character, prefix });
+    return (items ?? []).map((it) => {
+      const isSnippet = it.insert_text_format === 2;
+      const insert = isSnippet ? it.label : (it.insert_text || it.label);
+      return { label: it.label, detail: it.detail, type: mapCompletionKind(it.kind), apply: insert, boost: 50 };
+    });
+  }
+
+  /** Sugerencias en el cuaderno abierto. `before` es el código de todas las celdas hasta el cursor. */
+  async notebookCompletion(before: string, after: string, prefix: string): Promise<Completion[]> {
+    const uri = this.notebookUri;
+    if (!uri) return [];
+    const line = before.split("\n").length - 1;
+    const character = before.length - (before.lastIndexOf("\n") + 1);
+    this.version += 1;
+    try {
+      await invoke("lsp_change", { uri, version: this.version, text: before + after });
+      return await this.requestCompletions(uri, line, character, prefix);
+    } catch { return []; }
   }
 
   async hoverTooltip(view: EditorView, pos: number): Promise<Tooltip | null> {

@@ -4,18 +4,20 @@ IDE ligero para C, C++, Python, cuadernos de Jupyter, HTML, CSS y JavaScript, he
 
 ## Lenguajes
 
-No se incluye ningún intérprete ni servidor: el IDE usa los que ya estén instalados y cada parte se carga la primera vez que hace falta.
+No se incluye ningún intérprete ni servidor: el IDE usa los que ya estén instalados y cada parte se carga la primera vez que hace falta. Si falta el servidor de un lenguaje, "Instalar ayuda" en la barra de estado lo descarga en la carpeta de datos del IDE (con pip para `clangd` y con npm para los demás).
 
-| Archivo | `F5` o **Ejecutar** | Para ver errores y más autocompletado |
+| Archivo | `F5` o **Ejecutar** | Servidor de autocompletado y errores |
 | --- | --- | --- |
 | C, C++ | compila y ejecuta el proyecto | `clangd` |
-| Python | Python de `.venv` o `venv`, o el del sistema | `npm install -g pyright` |
-| Cuaderno (`.ipynb`) | todas las celdas; no necesita tener Jupyter | |
-| JavaScript | Node.js | `npm install -g typescript` |
-| HTML | lo abre en el navegador con un servidor local | `npm install -g vscode-langservers-extracted` |
-| CSS | | `npm install -g vscode-langservers-extracted` |
+| Python | Python de `.venv` o `venv`, o el del sistema | Pyright |
+| Cuaderno (`.ipynb`) | todas las celdas; no necesita tener Jupyter | Pyright |
+| JavaScript | Node.js | TypeScript 7 |
+| HTML | lo abre en el navegador con un servidor local | vscode-langservers-extracted |
+| CSS | | vscode-langservers-extracted |
 
-En los cuadernos, `Shift+Enter` ejecuta la celda y pasa a la siguiente y `Ctrl+Enter` solo la ejecuta. Admiten tablas de pandas, gráficos de matplotlib, `input()`, `!orden` y `%pip`. Los resultados HTML se muestran sin scripts, así que los gráficos interactivos no funcionan. En Windows no se puede interrumpir una celda: hay que reiniciar Python.
+En los cuadernos, `Shift+Enter` ejecuta la celda y pasa a la siguiente y `Ctrl+Enter` solo la ejecuta. Admiten tablas de pandas, gráficos de matplotlib, `input()`, `!orden` y `%pip`. También funcionan los gráficos interactivos de plotly, bokeh y altair, que descargan su biblioteca de internet; se ejecutan aislados, sin acceso al IDE ni a los archivos.
+
+`F9` pone un breakpoint y `F6` depura: en C y C++ compila el proyecto y usa GDB 14 o posterior; en Python (3.10 o posterior) y JavaScript (Node.js 20 o posterior) depura el archivo abierto sin instalar nada. En los módulos ES (`.mjs`), un error no capturado termina el programa sin detenerlo en la línea. Los cuadernos y las páginas HTML no se depuran.
 
 ## Recommended IDE Setup
 

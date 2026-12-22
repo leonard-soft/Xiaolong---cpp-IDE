@@ -1,13 +1,14 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::Duration;
-use crate::tools::{find_program, hide_console};
+use crate::tools::{find_in, find_program, find_python, hide_console};
+use std::path::PathBuf;
 use tauri::{AppHandle, Emitter, Manager, State};
 
 #[derive(Clone, Serialize, Deserialize, Debug)]
@@ -161,6 +162,42 @@ fn candidates(language: &str) -> &'static [(&'static str, &'static [&'static str
     }
 }
 
+/// Carpeta propia del IDE para los servidores que instala; no toca los del sistema.
+fn servers_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    app.path().app_data_dir().map(|dir| dir.join("servers")).map_err(|e| e.to_string())
+}
+
+/// Descarga el servidor del lenguaje de `uri`: clangd con pip y los demás con npm.
+#[tauri::command(async)]
+pub fn lsp_install(app: AppHandle, uri: String) -> Result<(), String> {
+    let language = language_of(&uri).ok_or("Este lenguaje no tiene un servidor que instalar")?;
+    let dir = servers_dir(&app)?;
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let mut cmd = if language == "cpp" {
+        let python = find_python(None, &dir).map_err(|_| "Hace falta Python para descargar clangd. Instala Python o clangd e inténtalo de nuevo")?;
+        let mut cmd = Command::new(python);
+        cmd.args(["-m", "pip", "install", "--quiet", "--disable-pip-version-check", "--no-input", "--only-binary=:all:", "--upgrade", "--target"])
+            .arg(dir.join("clangd"))
+            .arg("clangd");
+        cmd
+    } else {
+        let package = match language {
+            "python" => "pyright",
+            "javascript" => "typescript",
+            _ => "vscode-langservers-extracted",
+        };
+        let npm = find_program(&["npm"]).ok_or("Hace falta Node.js, que incluye npm. Instálalo e inténtalo de nuevo")?;
+        let mut cmd = Command::new(npm);
+        cmd.args(["install", "--no-audit", "--no-fund", "--ignore-scripts", "--loglevel=error", "--prefix"]).arg(&dir).arg(package);
+        cmd
+    };
+    cmd.current_dir(&dir).stdin(Stdio::null());
+    let output = hide_console(&mut cmd).output().map_err(|e| format!("No se pudo iniciar la descarga: {e}"))?;
+    if output.status.success() { return Ok(()); }
+    let details = String::from_utf8_lossy(&output.stderr);
+    Err(format!("La descarga falló: {}", details.lines().find(|line| !line.trim().is_empty()).unwrap_or("error desconocido")))
+}
+
 /// Servidor que atiende un documento según su extensión.
 fn language_of(uri: &str) -> Option<&'static str> {
     let extension = uri.rsplit_once('.')?.1.to_ascii_lowercase();
@@ -174,7 +211,7 @@ fn language_of(uri: &str) -> Option<&'static str> {
     })
 }
 
-pub(crate) fn write_message(stdin: &mut ChildStdin, value: &Value) -> Result<(), String> {
+pub(crate) fn write_message(stdin: &mut impl Write, value: &Value) -> Result<(), String> {
     let body = serde_json::to_vec(value).map_err(|e| e.to_string())?;
     let header = format!("Content-Length: {}\r\n\r\n", body.len());
     stdin
@@ -184,7 +221,7 @@ pub(crate) fn write_message(stdin: &mut ChildStdin, value: &Value) -> Result<(),
         .map_err(|e| format!("error al enviar el mensaje: {e}"))
 }
 
-pub(crate) fn read_message(reader: &mut BufReader<ChildStdout>) -> Result<Option<Value>, String> {
+pub(crate) fn read_message(reader: &mut impl BufRead) -> Result<Option<Value>, String> {
     let mut content_length: Option<usize> = None;
     loop {
         let mut line = String::new();
@@ -212,7 +249,7 @@ pub(crate) fn read_message(reader: &mut BufReader<ChildStdout>) -> Result<Option
 
 fn send_raw(inner: &Arc<Inner>, value: &Value) -> Result<(), String> {
     let mut stdin = inner.stdin.lock().map_err(|_| "stdin lock poisoned".to_string())?;
-    write_message(&mut stdin, value)
+    write_message(&mut *stdin, value)
 }
 
 fn send_request(inner: &Arc<Inner>, method: &str, params: Value) -> Result<mpsc::Receiver<Result<Value, String>>, String> {
@@ -394,12 +431,16 @@ pub fn lsp_start(app: AppHandle, state: State<'_, LspState>, uri: String, root_u
     };
     if let Some(previous) = previous { shutdown(&previous); }
 
+    let servers = servers_dir(&app)?;
+    let installed = [servers.join("node_modules").join(".bin"), servers.join("clangd/clangd/data/bin")];
     let mut failure = None;
     for (name, args) in candidates(language) {
-        let Some(program) = find_program(&[*name]) else { continue };
-        match launch(&app, &state, language, name, args, &program, root.clone()) {
-            Ok(()) => return Ok(Some(name.to_string())),
-            Err(err) => failure = failure.or(Some(format!("{name}: {err}"))),
+        // Una versión del sistema demasiado antigua no debe tapar la que instaló el IDE.
+        for program in [find_program(&[*name]), find_in(&[*name], installed.clone())].into_iter().flatten() {
+            match launch(&app, &state, language, name, args, &program, root.clone()) {
+                Ok(()) => return Ok(Some(name.to_string())),
+                Err(err) => failure = failure.or(Some(format!("{name}: {err}"))),
+            }
         }
     }
     failure.map_or(Ok(None), Err)

@@ -11,10 +11,14 @@ pub fn hide_console(cmd: &mut Command) -> &mut Command {
 
 /// Primer programa de `names` que está en el PATH.
 pub fn find_program(names: &[&str]) -> Option<PathBuf> {
+    find_in(names, env::split_paths(&env::var_os("PATH")?))
+}
+
+pub fn find_in(names: &[&str], dirs: impl IntoIterator<Item = PathBuf>) -> Option<PathBuf> {
     let extensions: &[&str] = if cfg!(windows) { &["exe", "cmd", "bat"] } else { &[""] };
-    let path = env::var_os("PATH")?;
+    let dirs: Vec<PathBuf> = dirs.into_iter().collect();
     names.iter().find_map(|name| {
-        env::split_paths(&path).find_map(|dir| {
+        dirs.iter().find_map(|dir| {
             extensions.iter().map(|ext| dir.join(name).with_extension(ext)).find(|file| file.is_file())
         })
     })

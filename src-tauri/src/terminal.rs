@@ -132,31 +132,41 @@ pub fn open_console(
     Ok(None)
 }
 
-/// Abre la shell del usuario en `cwd`.
-#[tauri::command]
-pub fn terminal_open(
-    app: AppHandle,
-    state: State<'_, TerminalState>,
-    cwd: Option<String>,
+/// Ejecuta `cmd` en una terminal propia y devuelve su id. Al cerrarla, el programa termina.
+pub fn spawn_in_terminal(
+    app: &AppHandle,
+    cmd: CommandBuilder,
     cols: u16,
     rows: u16,
     on_data: Channel<InvokeResponseBody>,
 ) -> Result<u64, String> {
     let pair = native_pty_system().openpty(size(cols, rows)).map_err(|e| e.to_string())?;
-    let mut cmd = CommandBuilder::new_default_prog();
-    cmd.env("TERM", "xterm-256color");
-    cmd.env("COLORTERM", "truecolor");
-    if let Some(dir) = cwd.filter(|dir| Path::new(dir).is_dir()) { cmd.cwd(dir); }
-
-    let mut child = pair.slave.spawn_command(cmd).map_err(|e| format!("No se pudo iniciar la shell: {}", e))?;
+    let mut child = pair.slave.spawn_command(cmd).map_err(|e| e.to_string())?;
     drop(pair.slave);
-    let id = state.connect(pair.master, Some(child.clone_killer()), None, on_data)?;
+    let id = app.state::<TerminalState>().connect(pair.master, Some(child.clone_killer()), None, on_data)?;
+    let app = app.clone();
     thread::spawn(move || {
         let _ = child.wait();
         // En Windows la lectura solo termina al soltar el PTY.
         app.state::<TerminalState>().close(id);
     });
     Ok(id)
+}
+
+/// Abre la shell del usuario en `cwd`.
+#[tauri::command]
+pub fn terminal_open(
+    app: AppHandle,
+    cwd: Option<String>,
+    cols: u16,
+    rows: u16,
+    on_data: Channel<InvokeResponseBody>,
+) -> Result<u64, String> {
+    let mut cmd = CommandBuilder::new_default_prog();
+    cmd.env("TERM", "xterm-256color");
+    cmd.env("COLORTERM", "truecolor");
+    if let Some(dir) = cwd.filter(|dir| Path::new(dir).is_dir()) { cmd.cwd(dir); }
+    spawn_in_terminal(&app, cmd, cols, rows, on_data).map_err(|e| format!("No se pudo iniciar la shell: {}", e))
 }
 
 fn with_session<T>(state: &TerminalState, id: u64, action: impl FnOnce(&Session) -> T) -> Result<T, String> {

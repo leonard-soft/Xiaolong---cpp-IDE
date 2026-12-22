@@ -205,6 +205,7 @@
               </div>
             </div>
           </div>
+          <div id="panel-divider" class="panel-divider" role="separator" aria-orientation="horizontal" aria-label="Altura del panel inferior" title="Arrastra para cambiar la altura; doble clic para restaurarla" tabindex="0"></div>
           <section id="build-panel" class="build-panel hidden" aria-label="Salida de build">
             <div class="build-panel-header">
               <div class="build-panel-left">
@@ -259,7 +260,7 @@
                 <div id="debug-variables"></div>
                 <div class="git-section">Expresiones</div>
                 <div id="debug-watches"></div>
-                <form id="debug-watch-form"><input id="debug-watch-input" class="settings-input" type="text" aria-label="Expresión a vigilar" placeholder="Añadir expresión, por ejemplo v.size()" spellcheck="false" autocomplete="off" /></form>
+                <form id="debug-watch-form"><input id="debug-watch-input" class="settings-input" type="text" aria-label="Expresión a vigilar" placeholder="Añadir expresión, por ejemplo total + 1" spellcheck="false" autocomplete="off" /></form>
               </div>
               <div class="debug-column">
                 <div class="git-section">Pila de llamadas</div>
@@ -300,7 +301,7 @@
 
       <footer class="statusbar">
         <div class="status-left">
-          <span id="lsp-info" class="status-pill" title="Servidor de lenguaje"></span>
+          <button id="lsp-info" class="status-pill" type="button" title="Servidor de lenguaje" disabled></button>
           <span id="status-message" class="status-message">Listo</span>
         </div>
         <div class="status-right">

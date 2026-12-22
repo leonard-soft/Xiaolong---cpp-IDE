@@ -19,6 +19,13 @@ struct Kernel {
     stdin: Mutex<ChildStdin>,
 }
 
+impl Kernel {
+    fn send(&self, message: &Value) -> Result<(), String> {
+        let mut stdin = self.stdin.lock().map_err(|e| e.to_string())?;
+        writeln!(stdin, "{}", message).and_then(|_| stdin.flush()).map_err(|e| e.to_string())
+    }
+}
+
 /// Un proceso de Python por cuaderno en marcha.
 #[derive(Default)]
 pub struct NotebookState {
@@ -101,16 +108,15 @@ pub fn notebook_start(
 
 #[tauri::command(async)]
 pub fn notebook_send(state: State<'_, NotebookState>, id: u64, message: Value) -> Result<(), String> {
-    let kernel = state.get(id)?;
-    let mut stdin = kernel.stdin.lock().map_err(|e| e.to_string())?;
-    writeln!(stdin, "{}", message).and_then(|_| stdin.flush()).map_err(|e| e.to_string())
+    state.get(id)?.send(&message)
 }
 
 /// Interrumpe la celda en curso sin perder las variables.
 #[tauri::command(async)]
 pub fn notebook_interrupt(state: State<'_, NotebookState>, id: u64) -> Result<(), String> {
     let kernel = state.get(id)?;
-    if cfg!(windows) { return Err("En Windows hay que reiniciar Python para detener una celda".to_string()); }
+    if cfg!(windows) { return kernel.send(&json!({ "type": "interrupt" })); }
+    // La señal al grupo detiene también los programas que lanzó la celda.
     Command::new("kill")
         .args(["-INT", "--", &format!("-{}", kernel.pid)])
         .status()
@@ -123,13 +129,13 @@ pub fn notebook_stop(state: State<'_, NotebookState>, id: u64) {
     if let Ok(kernel) = state.get(id) { signal_tree(kernel.pid, true); }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
     /// Envía los mensajes a un Python nuevo y devuelve lo que responde.
     fn talk(messages: &[Value]) -> Vec<Value> {
-        let mut child = Command::new("python3")
+        let mut child = Command::new(find_python(None, Path::new("cuaderno.ipynb")).unwrap())
             .args(["-u", "-c", KERNEL])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -166,6 +172,35 @@ mod tests {
         assert!(trace.contains("<celda 1>\\\", line 2") && trace.contains("1 / 0"), "{trace}");
         assert_eq!(replies[2]["ok"], false);
         assert_eq!(replies[3]["output"]["data"]["text/plain"], "1");
+    }
+
+    #[test]
+    fn interrupts_a_cell_and_keeps_variables() {
+        let mut child = Command::new(find_python(None, Path::new("cuaderno.ipynb")).unwrap())
+            .args(["-u", "-c", KERNEL])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        writeln!(stdin, "{}", run("x = 7\nprint('ya', flush=True)\nimport time\ntime.sleep(60)")).unwrap();
+        let mut replies = BufReader::new(child.stdout.take().unwrap()).lines().map(|line| serde_json::from_str::<Value>(&line.unwrap()).unwrap());
+        assert!(replies.any(|reply| reply["output"]["text"] == "ya\n"));
+        thread::sleep(std::time::Duration::from_millis(200));
+        let start = std::time::Instant::now();
+        writeln!(stdin, "{}", json!({ "type": "interrupt" })).unwrap();
+        writeln!(stdin, "{}", run("x")).unwrap();
+        assert_eq!(replies.next().unwrap()["output"]["ename"], "KeyboardInterrupt");
+        assert!(start.elapsed().as_secs() < 10);
+        assert_eq!(replies.nth(1).unwrap()["output"]["data"]["text/plain"], "7");
+        let _ = child.kill();
+    }
+
+    #[test]
+    fn shows_ipython_display_content() {
+        let replies = talk(&[run("from IPython.display import display, HTML\ndisplay(HTML('<b>hola</b>'))")]);
+        assert_eq!(replies[1]["output"]["data"]["text/html"], "<b>hola</b>");
     }
 
     #[test]

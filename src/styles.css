@@ -584,7 +584,10 @@ kbd {
 .status-left,
 .status-right { display: flex; align-items: center; gap: 16px; min-width: 0; }
 .status-right { flex-shrink: 0; font-variant-numeric: tabular-nums; }
-.status-pill { flex-shrink: 0; color: var(--text-dim); }
+.status-pill { flex-shrink: 0; padding: 0; border: 0; background: none; color: var(--text-dim); font: inherit; }
+.status-pill:enabled { color: var(--accent-text, var(--accent-bright)); cursor: pointer; }
+.status-pill:enabled:hover { text-decoration: underline; }
+.status-pill:empty { display: none; }
 .status-pill.is-match { color: var(--text-muted); }
 .status-pill.is-off,
 .status-link.is-warn { color: var(--warning); }
@@ -717,7 +720,13 @@ kbd {
 .project-task-grid .settings-field > span:first-child { font-family: var(--mono); }
 
 /* Paneles inferiores */
-.build-panel { display: flex; flex-direction: column; height: 224px; min-height: 168px; max-height: 42vh; border-top: 1px solid var(--border); background: var(--bg-editor); }
+.panel-divider { position: relative; z-index: 2; flex: 0 0 1px; background: var(--border); cursor: row-resize; touch-action: none; }
+.panel-divider::after { content: ""; position: absolute; inset: -4px 0; }
+.panel-divider:hover::after,
+.panel-divider:active::after,
+.panel-divider:focus-visible::after { inset: -2px 0 -1px; background: var(--accent); }
+.panel-divider:not(:has(~ .build-panel:not(.hidden))) { display: none; }
+.build-panel { display: flex; flex-direction: column; height: var(--panel-height, 224px); min-height: 96px; max-height: calc(100% - 120px); flex-shrink: 0; background: var(--bg-editor); }
 .build-panel-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; min-height: 40px; flex-shrink: 0; padding: 4px 8px 4px 16px; background: var(--bg-panel); }
 .build-panel-left { display: flex; flex: 1 1 320px; align-items: center; gap: 12px; min-width: 0; }
 .build-panel-left .panel-title,

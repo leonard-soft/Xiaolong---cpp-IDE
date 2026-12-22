@@ -1,7 +1,8 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import type { BreakpointStore } from "./breakpoints";
 import { TerminalPanel } from "./terminal";
-import { basename } from "./workspace";
+import { canDebug, isCppPath } from "./languages";
+import { basename, dirname, extname } from "./workspace";
 import { icon } from "./icons";
 
 type Message = {
@@ -15,6 +16,9 @@ type Message = {
 type Frame = { id: number; name: string; line: number; source?: { path?: string } };
 type Variable = { name: string; value: string; variablesReference: number; indexedVariables?: number };
 type State = "idle" | "starting" | "running" | "stopped";
+
+/** Un proyecto de C/C++ ya compilado o un archivo de Python o JavaScript. */
+export type DebugTarget = { root: string; args: string[] } | { root: string | null; file: string };
 
 export type DebugHost = {
   setStatus(message: string): void;
@@ -35,7 +39,7 @@ const SIGNALS: Record<string, string> = {
 
 const signalName = (number: string): string => SIGNALS[number] ?? `una señal${number ? ` (${number})` : ""}`;
 
-/** Sesión de depuración sobre GDB mediante el Debug Adapter Protocol, con su panel. */
+/** Sesión de depuración (GDB, Python o Node.js) mediante el Debug Adapter Protocol, con su panel. */
 export class Debugger {
   readonly console: TerminalPanel;
   private state: State = "idle";
@@ -44,11 +48,13 @@ export class Debugger {
   private pending = new Map<number, { resolve: (body: any) => void; reject: (err: Error) => void }>();
   private initialized: (() => void) | null = null;
   private hasConsole = false;
+  /** Archivo que se depura; `null` con GDB. */
+  private script: string | null = null;
   private threadId = 0;
   private frames: Frame[] = [];
   private frameId: number | null = null;
   private exitCode: number | null = null;
-  /** Breakpoints que GDB aún no ha podido situar en el código: id → "archivo:línea". */
+  /** Breakpoints que el depurador aún no ha podido situar en el código: id → "archivo:línea". */
   private unverified = new Map<number, string>();
   /** Invalida lo que se estaba cargando cuando el programa avanza. */
   private epoch = 0;
@@ -95,8 +101,11 @@ export class Debugger {
     enable("#btn-debug-stop", state !== "idle");
   }
 
-  async start(root: string, args: string[]): Promise<void> {
+  async start(target: DebugTarget): Promise<void> {
     if (this.isActive()) return;
+    const { root } = target;
+    const script = this.script = "file" in target ? target.file : null;
+    const args = "args" in target ? target.args : [];
     this.host.showPanel();
     this.setState("starting", "Iniciando…");
     this.exitCode = null;
@@ -111,8 +120,8 @@ export class Debugger {
       // Los mensajes solo llegan tras pedir algo, así que `session` ya está asignada.
       onMessage.onmessage = (message) => { if (run === this.run) this.receive(message); };
       await this.console.start(async ({ cols, rows, onData }) => {
-        const started = await invoke<{ id: number; console: number | null; program: string }>("debug_start", {
-          root, cols, rows, onMessage, onConsole: onData,
+        const started = await invoke<{ id: number; console: number | null; program: string }>(script ? "debug_start_file" : "debug_start", {
+          root, path: script, cols, rows, onMessage, onConsole: onData,
         });
         this.session = started.id;
         this.hasConsole = started.console !== null;
@@ -127,9 +136,10 @@ export class Debugger {
       const launched = this.request("launch", { program, cwd: root, args });
       // Si launch falla antes de "initialized", el error debe salir por aquí.
       await Promise.race([ready, launched]);
-      for (const path of this.breakpoints.pathsUnder(root)) {
+      const folders = [root, script && dirname(script)].filter((folder) => folder !== null);
+      for (const path of new Set(folders.flatMap((folder) => this.breakpoints.pathsUnder(folder)))) {
         const problem = await this.syncBreakpoints(path);
-        // Con una condición rota GDB no pararía nunca, sin decir por qué.
+        // Con una condición rota el programa no pararía nunca, sin decir por qué.
         if (problem) throw new Error(problem);
       }
       await this.request("configurationDone");
@@ -158,14 +168,14 @@ export class Debugger {
 
   private receive(message: Message | null): void {
     if (message === null) {
-      if (this.isActive()) void this.finish("GDB se cerró inesperadamente");
+      if (this.isActive()) void this.finish("El depurador se cerró inesperadamente");
       return;
     }
     if (message.type === "response") {
       const waiting = this.pending.get(message.request_seq!);
       this.pending.delete(message.request_seq!);
       if (message.success) waiting?.resolve(message.body ?? {});
-      else waiting?.reject(new Error(message.body?.error?.format ?? message.message ?? "GDB rechazó la petición"));
+      else waiting?.reject(new Error(message.body?.error?.format ?? message.message ?? "el depurador rechazó la petición"));
       return;
     }
     if (message.type !== "event") return;
@@ -186,16 +196,22 @@ export class Debugger {
     }
   }
 
+  private isSameLanguage(path: string): boolean {
+    if (!this.script) return isCppPath(path);
+    return canDebug(path) && !isCppPath(path) && (extname(path) === ".py") === (extname(this.script) === ".py");
+  }
+
   private async onTerminated(): Promise<void> {
+    if (this.script) { await this.finish(`El programa terminó con código ${this.exitCode ?? 0}`); return; }
     // GDB da código 0 también cuando al programa lo mata una señal; `$_exitsignal` los distingue.
     const signal = await this.request("evaluate", { expression: "$_exitsignal", context: "watch" }).then((r) => String(r.result), () => "");
     if (/^\d+$/.test(signal)) await this.finish(`El programa terminó por ${signalName(signal)}`);
     else await this.finish(`El programa terminó${this.exitCode === null ? "" : ` con código ${this.exitCode}`}`);
   }
 
-  /** Envía a GDB los breakpoints actuales de un archivo; devuelve el error de una condición no válida. */
+  /** Envía al depurador los breakpoints actuales de un archivo; devuelve el error de una condición no válida. */
   async syncBreakpoints(path: string): Promise<string> {
-    if (!this.isActive() || this.session === null) return "";
+    if (!this.isActive() || this.session === null || !this.isSameLanguage(path)) return "";
     const list = this.breakpoints.get(path);
     let problem = "";
     const where = (line: number) => `${basename(path)}:${line}`;
@@ -230,7 +246,8 @@ export class Debugger {
       if (body.reason === "step" && !this.frames.some((f) => f.source?.path)) { await this.resume("continue"); return; }
 
       let reason = { breakpoint: "en un breakpoint", step: "tras un paso", pause: "por pausa", entry: "al inicio" }[body.reason] ?? body.text ?? body.description ?? body.reason;
-      if (body.reason === "signal" || body.reason === "exception") {
+      if (this.script && body.reason === "exception") reason = `por un error: ${body.text}`;
+      else if (body.reason === "signal" || body.reason === "exception") {
         const number = await this.request("evaluate", { expression: "$_siginfo.si_signo", context: "watch" }).then((r) => String(r.result), () => "");
         // GDB informa de una pausa como SIGINT.
         if (number === "2") reason = "por pausa";
@@ -399,7 +416,7 @@ export class Debugger {
       if (command === "continue") this.console.focus();
     } catch (err) {
       if (!this.isActive()) return;
-      this.host.setStatus(`GDB no pudo continuar: ${String(err)}`);
+      this.host.setStatus(`El depurador no pudo continuar: ${String(err)}`);
       await this.onStopped({ reason: "pause" });
     }
   }

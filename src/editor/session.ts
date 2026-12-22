@@ -1,4 +1,5 @@
 const SESSION_STORAGE_KEY = "cpp-ide.session.v1";
+const PANEL_HEIGHT_KEY = "cpp-ide.panel-height.v1";
 
 export type Session = { root: string | null; files: string[]; active: string | null; /** Archivo del segundo editor con la vista dividida. */ split: string | null };
 
@@ -24,5 +25,22 @@ export function saveSession(session: Session): void {
     localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(session));
   } catch {
     // Sin localStorage la sesión simplemente no se recuerda.
+  }
+}
+
+/** Altura del panel inferior, o 0 si nunca se cambió. */
+export function loadPanelHeight(): number {
+  try {
+    return Number(localStorage.getItem(PANEL_HEIGHT_KEY)) || 0;
+  } catch {
+    return 0;
+  }
+}
+
+export function savePanelHeight(height: number): void {
+  try {
+    localStorage.setItem(PANEL_HEIGHT_KEY, String(height));
+  } catch {
+    // Sin localStorage la altura simplemente no se recuerda.
   }
 }

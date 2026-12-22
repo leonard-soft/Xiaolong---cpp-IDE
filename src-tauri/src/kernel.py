@@ -3,10 +3,13 @@ import ast
 import asyncio
 import base64
 import builtins
+import importlib.machinery
+import importlib.util
 import inspect
 import io
 import json
 import linecache
+import queue
 import os
 import re
 import rlcompleter
@@ -110,10 +113,93 @@ def bundle(value):
     return data
 
 
-def display(*values, **_):
+def display(*values, raw=False, **_):
     flush_streams()
     for value in values:
-        send({"type": "output", "output": {"output_type": "display_data", "data": bundle(value), "metadata": {}}})
+        data = value if raw else bundle(value)
+        send({"type": "output", "output": {"output_type": "display_data", "data": data, "metadata": {}}})
+
+
+def clear_output(wait=False):
+    flush_streams()
+    send({"type": "clear", "wait": wait})
+
+
+def rich(mime):
+    """Clase como las de IPython.display: guarda contenido de un tipo concreto."""
+    class Rich:
+        def __init__(self, data=None, url=None, filename=None, **_):
+            if filename or isinstance(data, os.PathLike):
+                with open(filename or data, "rb" if mime.startswith("image/p") else "r") as file:
+                    data = file.read()
+            self.data = data
+
+        def _repr_mimebundle_(self, **_):
+            data = base64.b64encode(self.data).decode() if isinstance(self.data, bytes) else self.data
+            return {mime: data, "text/plain": "<contenido>"}
+
+    return Rich
+
+
+def publish_display_data(data, metadata=None, source=None, **_):
+    display(data, raw=True)
+
+
+def show_bokeh(figure, state, handle):
+    # Página completa: cada resultado va aislado y no comparte la biblioteca con los demás.
+    from bokeh.embed import file_html
+    from bokeh.resources import CDN
+    display({"text/html": file_html(figure, CDN), "text/plain": repr(figure)}, raw=True)
+
+
+def adapt(module):
+    if module.__name__ == "IPython.core.display_functions":
+        module.display, module.clear_output, module.publish_display_data = display, clear_output, publish_display_data
+    else:
+        module.load_notebook, module.show_doc = lambda *_: None, show_bokeh
+
+
+class DisplayFinder:
+    """Hace que las bibliotecas muestren aquí sus resultados, sin necesitar IPython ni nbformat."""
+
+    stubs = ("IPython", "IPython.display", "nbformat")
+    adapted = ("IPython.core.display_functions", "bokeh.io.notebook")
+
+    def find_spec(self, name, path=None, target=None):
+        if name not in self.stubs + self.adapted:
+            return None
+        sys.meta_path.remove(self)
+        try:
+            spec = importlib.util.find_spec(name)
+        except ModuleNotFoundError:
+            spec = None
+        finally:
+            sys.meta_path.insert(0, self)
+        if spec is None and name in self.stubs:
+            return importlib.machinery.ModuleSpec(name, self, is_package=name == "IPython")
+        if spec and name in self.adapted:
+            run_module = spec.loader.exec_module
+
+            def exec_module(module):
+                run_module(module)
+                adapt(module)
+
+            spec.loader.exec_module = exec_module
+        return spec
+
+    def create_module(self, spec):
+        return None
+
+    def exec_module(self, module):
+        if module.__name__ == "nbformat":
+            module.__version__ = "5.0.0"
+        elif module.__name__ == "IPython":
+            module.get_ipython = lambda: None
+            module.version_info, module.__version__ = (8, 0, 0), "8.0.0"
+        else:
+            module.display, module.clear_output, module.publish_display_data = display, clear_output, publish_display_data
+            for name, mime in (("HTML", "text/html"), ("Markdown", "text/markdown"), ("SVG", "image/svg+xml"), ("Image", "image/png"), ("Latex", "text/latex")):
+                setattr(module, name, rich(mime))
 
 
 def show_figures():
@@ -128,23 +214,49 @@ def show_figures():
     pyplot.close("all")
 
 
+def interrupt():
+    """Para Windows, donde el IDE no puede enviar la señal desde fuera."""
+    if process := child:
+        process.kill()
+    if hasattr(signal, "pthread_kill"):
+        signal.pthread_kill(threading.main_thread().ident, signal.SIGINT)
+    else:
+        signal.raise_signal(signal.SIGINT)
+
+
+def read_requests():
+    for line in iter(requests.readline, ""):
+        request = json.loads(line)
+        if request["type"] == "interrupt":
+            interrupt()
+        else:
+            (typed if request["type"] == "input" else waiting).put(request)
+    typed.put(None)
+    waiting.put(None)
+
+
+def take(source):
+    # En tramos: en Windows una espera sin límite no se puede interrumpir.
+    while True:
+        try:
+            return source.get(timeout=0.2)
+        except queue.Empty:
+            continue
+
+
 def ask(prompt=""):
     flush_streams()
     send({"type": "input", "prompt": str(prompt)})
-    while True:
-        line = requests.readline()
-        if not line:
-            raise EOFError
-        reply = json.loads(line)
-        if reply["type"] == "input":
-            print(f"{prompt}{reply['text']}")
-            return reply["text"]
-        if reply["type"] == "complete":
-            send({"type": "matches", "matches": []})
+    reply = take(typed)
+    if reply is None:
+        raise EOFError
+    print(f"{prompt}{reply['text']}")
+    return reply["text"]
 
 
 def run_command(command, shell):
-    process = subprocess.Popen(
+    global child
+    process = child = subprocess.Popen(
         command, shell=shell, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         text=True, encoding="utf-8", errors="replace",
     )
@@ -155,6 +267,8 @@ def run_command(command, shell):
     except BaseException:
         process.kill()
         raise
+    finally:
+        child = None
 
 
 def magic(mark, line):
@@ -260,6 +374,11 @@ def complete(text):
 
 signal.signal(signal.SIGINT, signal.SIG_IGN)
 os.environ["MPLBACKEND"] = "agg"
+# Plotly entrega cada gráfico como una página completa, sin necesitar Jupyter.
+os.environ.setdefault("PLOTLY_RENDERER", "colab")
+sys.meta_path.insert(0, DisplayFinder())
+typed, waiting = queue.SimpleQueue(), queue.SimpleQueue()
+child = None
 warnings.filterwarnings("ignore", message=".*non-interactive.*")
 loop = None
 kernel_module = sys.modules["__main__"]
@@ -271,11 +390,11 @@ builtins.input = ask
 sys.argv = [""]
 sys.stdout, sys.stderr = Stream("stdout"), Stream("stderr")
 threading.Thread(target=flush_often, daemon=True).start()
+threading.Thread(target=read_requests, daemon=True).start()
 send({"type": "ready", "version": sys.version.split()[0]})
 
 executed = 0
-for line in iter(requests.readline, ""):
-    request = json.loads(line)
+while (request := take(waiting)) is not None:
     if request["type"] == "run":
         executed += 1
         ok = run(request["code"], executed)

@@ -31,11 +31,11 @@ import { breakpointExtension, BreakpointStore, editConditionAtCursor, setBreakpo
 import { Debugger } from "./editor/debugger";
 import { GitPanel } from "./editor/gitPanel";
 import { GithubAccount } from "./editor/github";
-import { basicCompletion, isCppPath, languageExtension, runKind } from "./editor/languages";
+import { basicCompletion, canDebug, isCppPath, languageExtension, runKind } from "./editor/languages";
 import type { NotebookView } from "./editor/notebook";
 import { signatureHelpExtension } from "./editor/signatureHelp";
 import { listProjectFiles, ProjectSearch, relativePath } from "./editor/projectSearch";
-import { loadSession, saveSession } from "./editor/session";
+import { loadPanelHeight, loadSession, savePanelHeight, saveSession } from "./editor/session";
 import { TerminalPanel } from "./editor/terminal";
 import { renderOutline, renderSymbolSearchResults, type SymbolTarget } from "./editor/symbols";
 import { basename, createFile, createFolder, dirname, fileIcon, isTextLike, languageNameForPath, listDir, pathFromUri, pickFolder, readFile, removePath, renamePath, writeFile, type FsEntry } from "./editor/workspace";
@@ -90,7 +90,7 @@ class EditorApp {
   private cursorPosEl = this.mustGet<HTMLElement>("#cursor-pos");
   private statusMessageEl = this.mustGet<HTMLElement>("#status-message");
   private dirtyDotEl = this.mustGet<HTMLElement>("#dirty-dot");
-  private lspInfoEl = this.mustGet<HTMLElement>("#lsp-info");
+  private lspInfoEl = this.mustGet<HTMLButtonElement>("#lsp-info");
   private diagInfoEl = this.mustGet<HTMLElement>("#diag-info");
   private fileNameEl = this.mustGet<HTMLElement>("#file-name");
   private editorMetaEl = this.mustGet<HTMLElement>("#editor-meta");
@@ -238,7 +238,8 @@ class EditorApp {
       this.lspInfoEl.textContent = label;
       this.lspInfoEl.title = detail;
       this.lspInfoEl.classList.toggle("is-match", state === "ready");
-      this.lspInfoEl.classList.toggle("is-off", state === "error" || label === "Sin clangd");
+      this.lspInfoEl.classList.toggle("is-off", state === "error");
+      this.lspInfoEl.disabled = state !== "missing";
       if (state === "error") this.setStatus(detail);
       if (state === "ready") {
         void this.refreshOutline();
@@ -305,7 +306,7 @@ class EditorApp {
   private paneExtensions(pane: Pane): Extension {
     return [
       breakpointExtension(
-        () => pane.path !== null && isCppPath(pane.path),
+        () => pane.path !== null && canDebug(pane.path),
         (breakpoints, edited) => {
           if (!pane.path) return;
           this.breakpoints.set(pane.path, breakpoints);
@@ -544,6 +545,7 @@ class EditorApp {
         path: () => file.path,
         root: () => this.workspaceRoot,
         extensions: (completion) => this.cellExtensions(completion),
+        complete: (before, after, prefix) => this.lsp.notebookCompletion(before, after, prefix),
         onChange: (content) => {
           file.content = content;
           this.syncDirty();
@@ -1041,6 +1043,7 @@ class EditorApp {
     this.mustGet<HTMLElement>("#btn-run").title = kind === "script" ? `Ejecutar ${next.name} (F5)`
       : kind === "page" ? `Abrir ${next.name} en el navegador (F5)`
       : kind === "notebook" ? "Ejecutar todas las celdas (F5)" : "Compilar y ejecutar";
+    this.mustGet<HTMLElement>("#btn-debug").title = kind === "script" ? `Depurar ${next.name} (F6)` : "Compilar y depurar (F6)";
     void this.lsp.openDocument(next.path);
     this.scheduleInlayHints(700);
   }
@@ -1256,7 +1259,7 @@ class EditorApp {
       { id: "git-panel", label: "Mostrar panel Git", category: "Git", shortcut: "Ctrl+Shift+G", run: () => this.showSidebar("git") },
       { id: "git-branch", label: "Cambiar de rama", category: "Git", run: () => { this.showSidebar("git"); void this.git.chooseBranch(); } },
       { id: "github-clone", label: "Clonar repositorio de GitHub", category: "Git", run: () => { this.showSidebar("git"); void this.github.clone(); } },
-      { id: "debug-start", label: "Compilar y depurar", category: "Depurador", shortcut: "F6", run: () => void this.startDebugging() },
+      { id: "debug-start", label: "Iniciar depuración", category: "Depurador", shortcut: "F6", run: () => void this.startDebugging() },
       { id: "debug-breakpoint", label: "Poner / quitar breakpoint", category: "Depurador", shortcut: "F9", run: () => this.toggleBreakpoint() },
       { id: "debug-condition", label: "Condición del breakpoint", category: "Depurador", shortcut: "Shift+F9", run: () => this.toggleBreakpoint(true) },
       { id: "split-editor", label: this.panes.length > 1 ? "Quitar la división del editor" : "Dividir el editor", category: "Vista", shortcut: "Ctrl+\\", run: () => this.toggleSplit() },
@@ -1770,6 +1773,8 @@ class EditorApp {
     on("#btn-terminal-close", () => this.toggleTerminal());
     on("#btn-terminal-restart", () => void this.startTerminal());
     on("#btn-debug", () => void this.startDebugging());
+    on("#lsp-info", () => void this.lsp.install());
+    this.bindPanelDivider();
     on("#btn-run", () => void this.run());
     on("#btn-start-folder", () => void this.openFolder());
     on("#btn-start-file", () => this.openNewItemDialog("file"));
@@ -2427,7 +2432,7 @@ class EditorApp {
   }
 
   private toggleBreakpoint(withCondition = false): void {
-    if (!this.activePath || !isCppPath(this.activePath)) { this.setStatus("Abre un archivo C/C++ para poner breakpoints"); return; }
+    if (!this.activePath || !canDebug(this.activePath)) { this.setStatus("Abre un archivo de C, C++, Python o JavaScript para poner breakpoints"); return; }
     if (withCondition) editConditionAtCursor(this.view); else toggleBreakpointAtCursor(this.view);
   }
 
@@ -2435,6 +2440,42 @@ class EditorApp {
     for (const panel of ["#build-panel", "#terminal-panel", "#diff-panel", "#debug-panel"]) {
       this.mustGet<HTMLElement>(panel).classList.toggle("hidden", panel !== selector);
     }
+  }
+
+  /** El borde superior de los paneles inferiores se arrastra; todos comparten la altura. */
+  private bindPanelDivider(): void {
+    const divider = this.mustGet<HTMLElement>("#panel-divider");
+    const area = divider.parentElement!;
+    const panel = () => area.querySelector<HTMLElement>(".build-panel:not(.hidden)")!;
+    const resize = (height: number) => {
+      area.style.setProperty("--panel-height", `${Math.max(0, Math.round(height))}px`);
+      // El CSS limita la altura: se guarda la que de verdad tiene.
+      const shown = panel().offsetHeight;
+      divider.setAttribute("aria-valuenow", String(shown));
+      return shown;
+    };
+    const saved = loadPanelHeight();
+    if (saved) area.style.setProperty("--panel-height", `${saved}px`);
+    let offset = 0;
+    divider.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      offset = panel().getBoundingClientRect().top - e.clientY;
+      divider.setPointerCapture(e.pointerId);
+    });
+    divider.addEventListener("pointermove", (e) => {
+      if (divider.hasPointerCapture(e.pointerId)) resize(area.getBoundingClientRect().bottom - e.clientY - offset);
+    });
+    divider.addEventListener("lostpointercapture", () => savePanelHeight(resize(panel().offsetHeight)));
+    divider.addEventListener("dblclick", () => {
+      area.style.removeProperty("--panel-height");
+      savePanelHeight(0);
+    });
+    divider.addEventListener("keydown", (e) => {
+      if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
+      e.preventDefault();
+      savePanelHeight(resize(panel().offsetHeight + (e.key === "ArrowUp" ? 24 : -24)));
+    });
   }
 
   private showBuildPanel(): void {
@@ -2464,8 +2505,14 @@ class EditorApp {
 
   private async startDebugging(): Promise<void> {
     if (this.debug.isActive()) { this.showBottomPanel("#debug-panel"); return; }
-    if (this.activePath && runKind(this.activePath)) { this.setStatus("El depurador solo funciona con C y C++"); return; }
     const root = this.workspaceRoot;
+    const file = this.activePath;
+    const kind = file ? runKind(file) : null;
+    if (file && kind === "script") {
+      if (await this.saveBefore("depurar")) await this.debug.start({ root, file });
+      return;
+    }
+    if (kind) { this.setStatus("Los cuadernos y las páginas HTML no se depuran aquí: abre un archivo de C, C++, Python o JavaScript"); return; }
     if (!root) { this.setStatus("Abre una carpeta para depurar"); return; }
     // Se compila lo que hay en disco: sin guardar, las líneas no coincidirían.
     if (!(await this.saveBefore("depurar"))) return;
@@ -2474,7 +2521,7 @@ class EditorApp {
       if (!ok) return;
     }
     if (!(await this.executeTask("build"))) return;
-    await this.debug.start(root, splitList(this.mustGet<HTMLInputElement>("#project-run-args").value));
+    await this.debug.start({ root, args: splitList(this.mustGet<HTMLInputElement>("#project-run-args").value) });
   }
 
   /** Atajos que solo existen mientras se depura; devuelve si atendió la tecla. */

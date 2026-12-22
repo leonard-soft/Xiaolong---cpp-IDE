@@ -25,6 +25,11 @@ export function runKind(path: string): RunKind | null {
   }
 }
 
+/** Si el archivo admite breakpoints: proyectos de C/C++ y archivos sueltos de Python o Node.js. */
+export function canDebug(path: string): boolean {
+  return isCppPath(path) || runKind(path) === "script";
+}
+
 /** Resaltado para el archivo; los lenguajes que no son C/C++ se cargan la primera vez que se usan. */
 export async function languageExtension(path: string): Promise<Extension> {
   if (isCppPath(path)) return cpp();

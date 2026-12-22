@@ -34,6 +34,7 @@ type KernelMessage =
   | { type: "output"; output: Output }
   | { type: "input"; prompt: string }
   | { type: "matches"; matches: string[] }
+  | { type: "clear"; wait: boolean }
   | { type: "done"; ok: boolean; count: number }
   | { type: "exit" };
 
@@ -42,6 +43,8 @@ export type NotebookHost = {
   root: () => string | null;
   /** Ajustes del editor para una celda, con su fuente de autocompletado. */
   extensions: (completion: CompletionSource) => Extension;
+  /** Sugerencias del servidor de Python para el código que rodea al cursor. */
+  complete: (before: string, after: string, prefix: string) => Promise<Completion[]>;
   onChange: (content: string) => void;
   setStatus: (message: string) => void;
 };
@@ -56,6 +59,25 @@ const ANSI = /\x1b\[[0-9;?]*[A-Za-z]/g;
 function terminalText(value: string): string {
   return value.replace(ANSI, "").replace(/\r\n/g, "\n").replace(/^.*\r(?=.)/gm, "").replace(/\r/g, "");
 }
+
+/** Sitios desde los que las bibliotecas de gráficos cargan sus scripts. */
+const SCRIPT_HOSTS = ["cdn.plot.ly", "cdn.bokeh.org", "cdn.jsdelivr.net", "cdnjs.cloudflare.com", "unpkg.com", "d3js.org"].map((host) => `https://${host}`).join(" ");
+const MAX_FRAME_HEIGHT = 720;
+/** Va dentro del resultado: avisa de su altura y de los enlaces pulsados. */
+const FRAME_SCRIPT = `
+const tell = (message) => parent.postMessage(message, "*");
+const measure = () => tell({ height: Math.ceil(document.documentElement.getBoundingClientRect().height) });
+new ResizeObserver(measure).observe(document.documentElement);
+addEventListener("load", measure);
+addEventListener("click", (event) => {
+  const link = event.target.closest?.("a[href]");
+  if (!link || !/^https?:/i.test(link.getAttribute("href"))) return;
+  event.preventDefault();
+  tell({ open: link.href });
+});`;
+
+/** Las órdenes de cuaderno (`%pip`, `!ls`) no son Python: se comentan sin mover las posiciones. */
+const withoutMagics = (source: string): string => source.replace(/^([ \t]*)[%!]/gm, "$1#");
 
 function parseNotebook(content: string): { cells: Json[]; rest: Json } {
   if (!content.trim()) {
@@ -125,6 +147,13 @@ export class NotebookView {
   /** Última celda ejecutada: recibe lo que escriban los hilos que siguen vivos. */
   private lastRun: Cell | null = null;
   private pendingMatches: Array<(matches: string[]) => void> = [];
+  private clearNext = false;
+  private onFrameMessage = ({ source, data }: MessageEvent<{ height?: unknown; open?: unknown } | null>): void => {
+    const frame = [...this.el.querySelectorAll("iframe")].find((el) => el.contentWindow === source);
+    if (!frame || !data) return;
+    if (typeof data.height === "number") frame.style.height = `${Math.min(MAX_FRAME_HEIGHT, data.height)}px`;
+    if (typeof data.open === "string" && /^https?:/i.test(data.open)) void openUrl(data.open);
+  };
 
   /** Lanza un error si el contenido no es un cuaderno que se pueda mostrar. */
   static async create(content: string, host: NotebookHost): Promise<NotebookView> {
@@ -149,6 +178,7 @@ export class NotebookView {
       this.statusEl,
     );
     this.el.append(toolbar, this.cellsEl);
+    window.addEventListener("message", this.onFrameMessage);
     this.setContent(content);
     this.showStatus();
   }
@@ -189,6 +219,7 @@ export class NotebookView {
   dispose(): void {
     if (this.changeTimer !== null) window.clearTimeout(this.changeTimer);
     this.nearby.disconnect();
+    window.removeEventListener("message", this.onFrameMessage);
     this.stopKernel();
     for (const cell of this.cells) cell.view?.destroy();
     this.el.remove();
@@ -442,8 +473,7 @@ export class NotebookView {
     }
     const data = (output.data ?? {}) as Json;
     const image = (["image/svg+xml", "image/png", "image/jpeg", "image/gif"] as const).find((mime) => mime in data);
-    // Sin scripts, los gráficos interactivos quedan vacíos: si traen imagen, se usa.
-    if ("text/html" in data && !(image && /<script/i.test(text(data["text/html"])))) return this.renderHtml(text(data["text/html"]));
+    if ("text/html" in data) return this.renderHtml(text(data["text/html"]));
     if (image) {
       const img = document.createElement("img");
       img.alt = text(data["text/plain"]) || "Resultado de la celda";
@@ -467,15 +497,16 @@ export class NotebookView {
     return pre;
   }
 
-  /** El HTML de un resultado va aislado: sin scripts y sin acceso a la red. */
+  /** El HTML de un resultado va en un origen aparte: sus scripts no alcanzan la aplicación ni los archivos. */
   private renderHtml(html: string): HTMLElement {
     const styles = getComputedStyle(document.body);
     const color = (name: string) => styles.getPropertyValue(name).trim();
     const frame = document.createElement("iframe");
     frame.title = "Resultado de la celda";
-    frame.setAttribute("sandbox", "allow-same-origin");
-    frame.srcdoc = `<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'">
-<style>:root{color-scheme:${styles.colorScheme}}body{margin:0;color:${color("--text")};font:13px/1.5 system-ui,sans-serif}table{border:0;border-collapse:collapse;font-variant-numeric:tabular-nums}
+    frame.setAttribute("sandbox", "allow-scripts");
+    frame.srcdoc = `<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data: blob:; font-src data:; worker-src blob:; style-src 'unsafe-inline' ${SCRIPT_HOSTS}; script-src 'unsafe-inline' 'unsafe-eval' ${SCRIPT_HOSTS}">
+<script>${FRAME_SCRIPT}</script>
+<style>html,body{height:auto!important}:root{color-scheme:${styles.colorScheme}}body{margin:0;color:${color("--text")};font:13px/1.5 system-ui,sans-serif}table{border:0;border-collapse:collapse;font-variant-numeric:tabular-nums}
 th,td{padding:4px 12px;border:0;border-bottom:1px solid ${color("--border-soft")};text-align:right}a{color:${color("--accent-text") || color("--accent-bright")}}</style>${html}`;
     frame.addEventListener("load", () => {
       const page = frame.contentDocument;
@@ -495,6 +526,7 @@ th,td{padding:4px 12px;border:0;border-bottom:1px solid ${color("--border-soft")
   private addOutput(output: Output): void {
     const cell = this.running ?? this.lastRun;
     if (!cell) return;
+    if (this.clearNext) this.clearOutputs(cell);
     const last = cell.outputs[cell.outputs.length - 1];
     if (output.output_type === "stream" && last?.output_type === "stream" && last.name === output.name) {
       const added = text(output.text);
@@ -507,6 +539,13 @@ th,td{padding:4px 12px;border:0;border-bottom:1px solid ${color("--border-soft")
     }
     const shown = cell.results.lastElementChild!;
     shown.scrollTop = shown.scrollHeight;
+    this.changed(cell);
+  }
+
+  private clearOutputs(cell: Cell): void {
+    this.clearNext = false;
+    cell.outputs = [];
+    this.renderOutputs(cell);
     this.changed(cell);
   }
 
@@ -572,6 +611,7 @@ th,td{padding:4px 12px;border:0;border-bottom:1px solid ${color("--border-soft")
     const cell = this.queue.shift();
     if (!cell) { this.showStatus(); return; }
     this.running = this.lastRun = cell;
+    this.clearNext = false;
     cell.outputs = [];
     cell.count = null;
     this.renderOutputs(cell);
@@ -615,6 +655,10 @@ th,td{padding:4px 12px;border:0;border-bottom:1px solid ${color("--border-soft")
       case "ready": this.showStatus(); break;
       case "output": this.addOutput(message.output); break;
       case "input": this.askInput(message.prompt); break;
+      case "clear":
+        if (message.wait) this.clearNext = true;
+        else if (this.running) this.clearOutputs(this.running);
+        break;
       case "matches": this.pendingMatches.shift()?.(message.matches); break;
       case "done": {
         const cell = this.running;
@@ -679,25 +723,47 @@ th,td{padding:4px 12px;border:0;border-bottom:1px solid ${color("--border-soft")
   }
 
   private completionFor(cell: Cell): CompletionSource {
-    return (context) => (cell.kind === "code" ? this.complete(context) : null);
+    return (context) => (cell.kind === "code" ? this.complete(cell, context) : null);
   }
 
-  /** Nombres que ya existen en Python, más los que aparecen escritos en la celda. */
-  private async complete(context: CompletionContext): Promise<CompletionResult | null> {
+  /** Nombres que ya existen en Python, más los que deduce el servidor de lenguaje. */
+  private async complete(cell: Cell, context: CompletionContext): Promise<CompletionResult | null> {
     const word = context.matchBefore(/[A-Za-z_][\w.]*/);
     if (!word && !context.explicit) return null;
-    const basic = await basicCompletion(context);
-    if (!word || this.kernel?.id == null || this.running) return basic;
-    const matches = await new Promise<string[]>((resolve) => {
+    const start = word ? word.text.lastIndexOf(".") + 1 : 0;
+    const from = (word?.from ?? context.pos) + start;
+    const [live, server, basic] = await Promise.all([
+      this.liveNames(word?.text ?? ""), this.serverCompletion(cell, context, from), basicCompletion(context),
+    ]);
+    const options = new Map<string, Completion>();
+    for (const option of [
+      ...(start ? [] : basic?.options ?? []),
+      ...live.map((match): Completion => ({ label: match.slice(start), type: start ? "property" : "variable" })),
+      ...server,
+    ]) options.set(option.label, option);
+    if (options.size === 0) return basic;
+    // El servidor puede haber dejado sugerencias fuera: se le vuelve a preguntar.
+    return { from, options: [...options.values()], ...(server.length < 200 ? { validFor: /^\w*$/ } : {}) };
+  }
+
+  /** Lo que sabe el Python en marcha; mientras ejecuta una celda no puede contestar. */
+  private liveNames(typed: string): Promise<string[]> {
+    if (!typed || this.kernel?.id == null || this.running) return Promise.resolve([]);
+    return new Promise((resolve) => {
       this.pendingMatches.push(resolve);
-      this.send({ type: "complete", text: word.text });
+      this.send({ type: "complete", text: typed });
     });
-    const start = word.text.lastIndexOf(".") + 1;
-    const options: Completion[] = matches.map((match) => ({ label: match.slice(start), type: start ? "property" : "variable" }));
-    if (start === 0) {
-      const known = new Set(options.map((option) => option.label));
-      options.push(...(basic?.options.filter((option) => !known.has(option.label)) ?? []));
-    }
-    return options.length ? { from: word.from + start, options, validFor: /^\w*$/ } : basic;
+  }
+
+  private serverCompletion(cell: Cell, context: CompletionContext, from: number): Promise<Completion[]> {
+    const code = this.cells.filter((c) => c.kind === "code");
+    const join = (cells: Cell[]) => cells.map((c) => `${withoutMagics(c.source)}\n`).join("");
+    const at = code.indexOf(cell);
+    const doc = withoutMagics(context.state.doc.toString());
+    return this.host.complete(
+      join(code.slice(0, at)) + doc.slice(0, context.pos),
+      `${doc.slice(context.pos)}\n${join(code.slice(at + 1))}`,
+      context.state.sliceDoc(from, context.pos),
+    );
   }
 }
