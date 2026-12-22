@@ -135,7 +135,7 @@ struct Inner {
     open_docs: Mutex<HashMap<String, i32>>, // uri -> version
 }
 
-pub struct LspState(pub Mutex<Option<Arc<Inner>>>);
+pub struct LspState(Mutex<Option<Arc<Inner>>>);
 
 impl LspState {
     pub fn new() -> Self {

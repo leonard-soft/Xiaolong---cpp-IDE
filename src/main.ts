@@ -764,7 +764,7 @@ class EditorApp {
       (path) => void this.openFile(path),
       {
         onCreateCmake: () => this.openProjectConfigDialog(),
-        onCreateProject: () => this.openNewProjectDialog(),
+        ...(this.projectConfiguration ? {} : { onCreateProject: () => this.openNewProjectDialog() }),
         onReconfigure: () => void this.reconfigureProjectCmake(),
         cmakeStale: cmake?.needs_update ?? false,
       },

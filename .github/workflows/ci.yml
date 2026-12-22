@@ -39,5 +39,13 @@ jobs:
           build-warnings: warn
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
-      - run: cargo test --locked --lib
+      - name: Pruebas de Rust
+        shell: bash
         working-directory: src-tauri
+        # El final de la salida se publica como anotación: se lee sin entrar en los registros.
+        run: |
+          set -o pipefail
+          if ! cargo test --locked --lib 2>&1 | tee pruebas.log; then
+            echo "::error title=Pruebas de Rust::$(tail -n 40 pruebas.log | sed 's/%/%25/g' | tr -d '\r' | awk '{printf "%s%%0A", $0}')"
+            exit 1
+          fi
