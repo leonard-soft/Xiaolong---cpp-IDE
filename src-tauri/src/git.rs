@@ -286,11 +286,11 @@ mod tests {
         for (key, value) in [("user.name", "Test"), ("user.email", "test@example.com"), ("commit.gpgsign", "false")] {
             run(&root, &["config", key, value]).unwrap();
         }
-        let file = "a*.txt".to_string();
+        let file = "a[b].txt".to_string();
         fs::write(work.join(&file), "uno\n").unwrap();
         fs::write(work.join("ab.txt"), "otro\n").unwrap();
 
-        // `*` es literal: solo se prepara ese archivo, también antes del primer commit.
+        // `[b]` es literal y no un patrón: solo se prepara ese archivo, también antes del primer commit.
         git_stage(root.clone(), vec![file.clone()]).unwrap();
         git_unstage(root.clone(), vec![file.clone()]).unwrap();
         git_stage(root.clone(), vec![file.clone()]).unwrap();

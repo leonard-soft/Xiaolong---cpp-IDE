@@ -125,6 +125,8 @@ where
             if output.len() + text.len() > MAX_STREAM_OUTPUT {
                 truncated = true;
                 pending.clear();
+                let room = MAX_STREAM_OUTPUT.saturating_sub(output.len());
+                text.truncate((0..=room).rev().find(|&i| text.is_char_boundary(i)).unwrap_or(0));
                 text.push_str("\n[salida truncada: demasiado larga]\n");
             }
             if !text.is_empty() {
