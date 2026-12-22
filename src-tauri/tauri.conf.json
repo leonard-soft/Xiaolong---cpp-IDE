@@ -30,8 +30,8 @@
     "targets": "all",
     "category": "DeveloperTool",
     "license": "MIT",
-    "shortDescription": "IDE para C++",
-    "longDescription": "IDE para C++ con clangd, depurador, terminal y Git integrados.",
+    "shortDescription": "IDE para C++, Python y web",
+    "longDescription": "IDE ligero para C, C++, Python, Jupyter, HTML, CSS y JavaScript, con depurador, terminal y Git integrados.",
     "homepage": "https://github.com/leonard-soft/Xiaolong---cpp-IDE",
     "linux": {
       "deb": { "section": "devel", "recommends": ["git", "g++", "clangd", "gdb", "cmake"] },

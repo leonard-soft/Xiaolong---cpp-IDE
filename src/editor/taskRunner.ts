@@ -23,6 +23,15 @@ export async function runTask(
   }
 }
 
+/** Ejecuta un archivo de Python o JavaScript por sí solo. */
+export async function runFile(root: string | null, path: string): Promise<BuildResult> {
+  try {
+    return await invoke<BuildResult>("project_file_run", { root, path });
+  } catch (err) {
+    return { ok: false, command: path, output: String(err) };
+  }
+}
+
 /** Envía texto a la entrada estándar de la tarea; `null` la cierra (EOF). */
 export async function sendTaskInput(text: string | null): Promise<void> {
   await invoke("project_task_input", { text });

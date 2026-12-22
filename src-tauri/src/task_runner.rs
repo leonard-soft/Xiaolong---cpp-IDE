@@ -1,4 +1,5 @@
 use crate::project_settings::{default_task_command, effective_settings, project_settings_load, BuildResult, ProjectSettings};
+use crate::tools::{find_program, find_python, hide_console};
 use serde::Serialize;
 use std::fs;
 use std::io::{Read, Write};
@@ -43,7 +44,7 @@ impl TaskState {
 }
 
 #[cfg(unix)]
-fn signal_tree(pid: u32, force: bool) {
+pub(crate) fn signal_tree(pid: u32, force: bool) {
     let _ = Command::new("kill")
         .args([if force { "-KILL" } else { "-TERM" }, "--", &format!("-{}", pid)])
         .stderr(Stdio::null())
@@ -51,7 +52,7 @@ fn signal_tree(pid: u32, force: bool) {
 }
 
 #[cfg(windows)]
-fn signal_tree(pid: u32, _force: bool) {
+pub(crate) fn signal_tree(pid: u32, _force: bool) {
     let _ = Command::new("taskkill")
         .args(["/T", "/F", "/PID", &pid.to_string()])
         .stdout(Stdio::null())
@@ -89,7 +90,7 @@ fn shell_command(command: &str) -> (&'static str, Vec<String>) {
 }
 
 /// Extrae el texto disponible y deja en `pending` un carácter UTF-8 partido al final de la lectura.
-fn take_text(pending: &mut Vec<u8>) -> String {
+pub(crate) fn take_text(pending: &mut Vec<u8>) -> String {
     let len = pending.len();
     let keep = (1..=len.min(3))
         .find(|n| matches!(
@@ -144,22 +145,27 @@ where
     })
 }
 
+fn run_shell<F>(state: &TaskState, root: &Path, command: &str, interactive: bool, emit: F) -> Result<(bool, String), String>
+where
+    F: Fn(&'static str, &str) + Clone + Send + 'static,
+{
+    let (shell, shell_args) = shell_command(command);
+    let mut cmd = Command::new(shell);
+    cmd.args(shell_args).current_dir(root);
+    run_command(state, cmd, interactive, emit)
+}
+
 /// Lanza el comando en su propio grupo de procesos y espera a que termine.
-fn run_shell<F>(
+fn run_command<F>(
     state: &TaskState,
-    root: &Path,
-    command: &str,
+    mut cmd: Command,
     interactive: bool,
     emit: F,
 ) -> Result<(bool, String), String>
 where
     F: Fn(&'static str, &str) + Clone + Send + 'static,
 {
-    let (shell, shell_args) = shell_command(command);
-    let mut cmd = Command::new(shell);
-    cmd.args(shell_args)
-        .current_dir(root)
-        .stdin(if interactive { Stdio::piped() } else { Stdio::null() })
+    cmd.stdin(if interactive { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     #[cfg(unix)]
@@ -168,7 +174,7 @@ where
     let mut child = {
         let mut pid = state.pid.lock().map_err(|e| e.to_string())?;
         if pid.is_some() { return Err("Ya hay una tarea en ejecución".to_string()); }
-        let child = cmd.spawn().map_err(|e| e.to_string())?;
+        let child = hide_console(&mut cmd).spawn().map_err(|e| e.to_string())?;
         *pid = Some(child.id());
         child
     };
@@ -201,6 +207,37 @@ pub async fn project_task_run(
     tauri::async_runtime::spawn_blocking(move || run_task(app, root, task, extra_args))
         .await
         .map_err(|e| e.to_string())?
+}
+
+/// Ejecuta un archivo suelto con el intérprete de su lenguaje.
+#[tauri::command]
+pub async fn project_file_run(app: AppHandle, root: Option<String>, path: String) -> Result<BuildResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let file = Path::new(&path);
+        let root = root.as_deref().map(Path::new).filter(|root| file.starts_with(root));
+        let extension = file.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+        let (program, args): (_, &[&str]) = match extension.as_str() {
+            "py" => (find_python(root, file)?, &["-u"]),
+            "js" | "mjs" | "cjs" => (find_program(&["node"]).ok_or("No se encontró Node.js. Instálalo para ejecutar JavaScript")?, &[]),
+            _ => return Err(format!("No se puede ejecutar un archivo .{extension}")),
+        };
+        let mut cmd = Command::new(&program);
+        cmd.args(args).arg(file).env("PYTHONIOENCODING", "utf-8");
+        if let Some(dir) = root.or(file.parent()) { cmd.current_dir(dir); }
+        let events = app.clone();
+        let (ok, output) = run_command(&app.state::<TaskState>(), cmd, true, move |stream, text| {
+            let _ = events.emit("task://output", TaskOutputEvent {
+                task: "file".to_string(),
+                stream: stream.to_string(),
+                text: text.to_string(),
+            });
+        })
+        .map_err(|e| format!("No se pudo iniciar {}: {}", program.display(), e))?;
+        let name = program.file_stem().unwrap_or_default().to_string_lossy();
+        Ok(BuildResult { ok, command: format!("{name} {}", file.file_name().unwrap_or_default().to_string_lossy()), output })
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// Envía texto a la entrada estándar de la tarea en curso; `None` la cierra (EOF).

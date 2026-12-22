@@ -3,11 +3,12 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::Duration;
-use tauri::{AppHandle, Emitter, State};
+use crate::tools::{find_program, hide_console};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 #[derive(Clone, Serialize, Deserialize, Debug)]
 pub struct LspPosition {
@@ -131,16 +132,46 @@ struct Inner {
     next_id: AtomicI64,
     pending: Mutex<HashMap<i64, Pending>>,
     initialized: Mutex<bool>,
-    root_uri: Mutex<Option<String>>,
+    /// Algunos servidores (TypeScript 7) solo dan los errores si se les piden.
+    pull_diagnostics: AtomicBool,
+    name: &'static str,
+    root_uri: Option<String>,
     open_docs: Mutex<HashMap<String, i32>>, // uri -> version
 }
 
-pub struct LspState(Mutex<Option<Arc<Inner>>>);
+/// Servidores en marcha, uno por lenguaje.
+#[derive(Default)]
+pub struct LspState(Mutex<HashMap<&'static str, Arc<Inner>>>);
 
-impl LspState {
-    pub fn new() -> Self {
-        Self(Mutex::new(None))
+/// Programas que sirven para cada lenguaje, del más completo al más básico.
+fn candidates(language: &str) -> &'static [(&'static str, &'static [&'static str])] {
+    match language {
+        "cpp" => &[("clangd", &["--background-index", "--header-insertion=iwyu", "--completion-style=detailed", "--clang-tidy", "--pch-storage=memory"])],
+        "python" => &[
+            ("basedpyright-langserver", &["--stdio"]),
+            ("pyright-langserver", &["--stdio"]),
+            ("ty", &["server"]),
+            ("pylsp", &[]),
+            ("ruff", &["server"]),
+        ],
+        "javascript" => &[("typescript-language-server", &["--stdio"]), ("tsc", &["--lsp", "--stdio"]), ("biome", &["lsp-proxy"])],
+        "html" => &[("vscode-html-language-server", &["--stdio"])],
+        "css" => &[("vscode-css-language-server", &["--stdio"]), ("biome", &["lsp-proxy"])],
+        _ => &[],
     }
+}
+
+/// Servidor que atiende un documento según su extensión.
+fn language_of(uri: &str) -> Option<&'static str> {
+    let extension = uri.rsplit_once('.')?.1.to_ascii_lowercase();
+    Some(match extension.as_str() {
+        "c" | "h" | "cpp" | "cc" | "cxx" | "hpp" | "hh" | "hxx" => "cpp",
+        "py" | "pyi" => "python",
+        "js" | "mjs" | "cjs" | "jsx" | "ts" | "tsx" => "javascript",
+        "html" | "htm" => "html",
+        "css" | "scss" | "less" => "css",
+        _ => return None,
+    })
 }
 
 pub(crate) fn write_message(stdin: &mut ChildStdin, value: &Value) -> Result<(), String> {
@@ -204,7 +235,7 @@ fn send_notification(inner: &Arc<Inner>, method: &str, params: Value) -> Result<
 fn wait_response(rx: mpsc::Receiver<Result<Value, String>>, timeout_ms: u64) -> Result<Value, String> {
     match rx.recv_timeout(Duration::from_millis(timeout_ms)) {
         Ok(r) => r,
-        Err(mpsc::RecvTimeoutError::Timeout) => Err("timeout esperando respuesta de clangd".to_string()),
+        Err(mpsc::RecvTimeoutError::Timeout) => Err("timeout esperando respuesta del servidor de lenguaje".to_string()),
         Err(mpsc::RecvTimeoutError::Disconnected) => Err("canal LSP desconectado".to_string()),
     }
 }
@@ -246,7 +277,12 @@ fn handle_incoming(app: &AppHandle, inner: &Arc<Inner>, msg: Value) {
             _ => {
                 // Reply to server-side requests that expect a response
                 if let Some(id_val) = msg.get("id") {
-                    let response = json!({"jsonrpc":"2.0","id": id_val, "result": Value::Null});
+                    // Pide un valor por cada elemento: `null` deja el predeterminado.
+                    let result = match params.get("items").and_then(|v| v.as_array()) {
+                        Some(items) if method == "workspace/configuration" => json!(vec![Value::Null; items.len()]),
+                        _ => Value::Null,
+                    };
+                    let response = json!({"jsonrpc":"2.0","id": id_val, "result": result});
                     let _ = send_raw(inner, &response);
                 }
             }
@@ -254,26 +290,30 @@ fn handle_incoming(app: &AppHandle, inner: &Arc<Inner>, msg: Value) {
     }
 }
 
-fn spawn_reader(app: AppHandle, inner: Arc<Inner>, stdout: ChildStdout) {
+fn spawn_reader(app: AppHandle, language: &'static str, inner: Arc<Inner>, stdout: ChildStdout) {
     thread::spawn(move || {
         let mut reader = BufReader::new(stdout);
-        loop {
+        let message = loop {
             match read_message(&mut reader) {
                 Ok(Some(msg)) => handle_incoming(&app, &inner, msg),
-                Ok(None) => {
-                    let _ = app.emit("lsp://status", json!({"state":"stopped","message":"clangd terminó"}));
-                    break;
-                }
-                Err(err) => {
-                    let _ = app.emit("lsp://status", json!({"state":"error","message":err}));
-                    break;
-                }
+                Ok(None) => break "terminó".to_string(),
+                Err(err) => break err,
+            }
+        };
+        let state = app.state::<LspState>();
+        let mut servers = state.0.lock().unwrap();
+        // Si ya hay otro en su lugar es que este se cerró a propósito.
+        if servers.get(language).is_some_and(|current| Arc::ptr_eq(current, &inner)) {
+            servers.remove(language);
+            if *inner.initialized.lock().unwrap() {
+                let _ = app.emit("lsp://status", json!({ "language": language, "message": message }));
             }
         }
+        drop(servers);
         // fail pending
         let mut pending = inner.pending.lock().unwrap();
         for (_, p) in pending.drain() {
-            let _ = p.tx.send(Err("clangd se detuvo".to_string()));
+            let _ = p.tx.send(Err("el servidor de lenguaje se detuvo".to_string()));
         }
     });
 }
@@ -282,8 +322,11 @@ fn uri_from_path(path: &str) -> String {
     if path.starts_with("file://") {
         return path.to_string();
     }
-    // basic file:// URI encoding for spaces and common chars
-    let mut out = String::from("file://");
+    format!("file://{}", percent_encode(path))
+}
+
+pub(crate) fn percent_encode(path: &str) -> String {
+    let mut out = String::new();
     for ch in path.chars() {
         match ch {
             'A'..='Z' | 'a'..='z' | '0'..='9' | '-' | '_' | '.' | '~' | '/' | ':' => out.push(ch),
@@ -303,11 +346,14 @@ fn uri_from_path(path: &str) -> String {
 /// Convierte un `file://` URI de vuelta a una ruta de sistema (para buscar
 /// `compile_commands.json` o `.clangd` en la carpeta raíz).
 fn path_from_uri(uri: &str) -> String {
-    let mut raw = uri.strip_prefix("file://").unwrap_or(uri).as_bytes().to_vec();
+    let raw = uri.strip_prefix("file://").unwrap_or(uri);
     // file:///C:/... -> C:/... en Windows
-    if raw.first() == Some(&b'/') && raw.get(2) == Some(&b':') {
-        raw.remove(0);
-    }
+    let drive = raw.starts_with('/') && raw.as_bytes().get(2) == Some(&b':');
+    percent_decode(if drive { &raw[1..] } else { raw })
+}
+
+pub(crate) fn percent_decode(text: &str) -> String {
+    let raw = text.as_bytes();
     let mut out: Vec<u8> = Vec::with_capacity(raw.len());
     let mut i = 0;
     while i < raw.len() {
@@ -326,35 +372,58 @@ fn path_from_uri(uri: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-fn ensure_inner(state: &State<LspState>) -> Result<Arc<Inner>, String> {
-    let guard = state.0.lock().map_err(|_| "state lock poisoned".to_string())?;
-    guard.clone().ok_or_else(|| "clangd no está iniciado. Usa lsp_start primero.".to_string())
+fn ensure_inner(state: &State<LspState>, uri: &str) -> Result<Arc<Inner>, String> {
+    let servers = state.0.lock().map_err(|_| "state lock poisoned".to_string())?;
+    language_of(uri)
+        .and_then(|language| servers.get(language).cloned())
+        .ok_or_else(|| "No hay servidor de lenguaje para este archivo".to_string())
 }
 
-#[tauri::command]
-pub async fn lsp_start(app: AppHandle, state: State<'_, LspState>, root_uri: Option<String>) -> Result<bool, String> {
-    // If already running, return ok
-    if let Some(existing) = state.0.lock().unwrap().clone() {
-        // update root if provided
-        if let Some(r) = root_uri {
-            *existing.root_uri.lock().unwrap() = Some(uri_from_path(&r));
+/// Arranca el servidor de lenguaje de `uri` si hace falta y devuelve su nombre, o `None` si no hay ninguno instalado.
+#[tauri::command(async)]
+pub fn lsp_start(app: AppHandle, state: State<'_, LspState>, uri: String, root_uri: Option<String>) -> Result<Option<String>, String> {
+    let Some(language) = language_of(&uri) else { return Ok(None) };
+    let root = root_uri.map(|r| uri_from_path(&r));
+
+    let previous = {
+        let mut servers = state.0.lock().unwrap();
+        match servers.get(language) {
+            Some(running) if running.root_uri == root => return Ok(Some(running.name.to_string())),
+            _ => servers.remove(language),
         }
-        return Ok(true);
+    };
+    if let Some(previous) = previous { shutdown(&previous); }
+
+    let mut failure = None;
+    for (name, args) in candidates(language) {
+        let Some(program) = find_program(&[*name]) else { continue };
+        match launch(&app, &state, language, name, args, &program, root.clone()) {
+            Ok(()) => return Ok(Some(name.to_string())),
+            Err(err) => failure = failure.or(Some(format!("{name}: {err}"))),
+        }
     }
+    failure.map_or(Ok(None), Err)
+}
 
-    let mut cmd = Command::new("clangd");
-    cmd.arg("--background-index")
-        .arg("--header-insertion=iwyu")
-        .arg("--completion-style=detailed")
-        .arg("--clang-tidy")
-        .arg("--pch-storage=memory");
-
-    // Si hay compile_commands.json (raíz o carpeta de build), le decimos a clangd
-    // dónde está para que use los flags reales del proyecto.
-    if let Some(r) = root_uri.as_deref() {
-        let root = path_from_uri(r);
-        if let Some(dir) = crate::project::find_compile_commands_dir(std::path::Path::new(&root)) {
-            cmd.arg(format!("--compile-commands-dir={}", dir.to_string_lossy()));
+fn launch(
+    app: &AppHandle,
+    state: &LspState,
+    language: &'static str,
+    name: &'static str,
+    args: &[&str],
+    program: &std::path::Path,
+    root: Option<String>,
+) -> Result<(), String> {
+    let mut cmd = Command::new(program);
+    cmd.args(args);
+    if let Some(root) = root.as_deref().map(path_from_uri) {
+        let root = std::path::Path::new(&root);
+        if root.is_dir() { cmd.current_dir(root); }
+        // Con compile_commands.json clangd usa los flags reales del proyecto.
+        if language == "cpp" {
+            if let Some(dir) = crate::project::find_compile_commands_dir(root) {
+                cmd.arg(format!("--compile-commands-dir={}", dir.to_string_lossy()));
+            }
         }
     }
 
@@ -362,28 +431,30 @@ pub async fn lsp_start(app: AppHandle, state: State<'_, LspState>, root_uri: Opt
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
 
-    let mut child = cmd.spawn().map_err(|e| format!("No se pudo iniciar clangd: {e}. ¿Está instalado clangd?"))?;
-    let stdin = child.stdin.take().ok_or("no stdin de clangd")?;
-    let stdout = child.stdout.take().ok_or("no stdout de clangd")?;
+    let mut child = hide_console(&mut cmd).spawn().map_err(|e| format!("no se pudo iniciar: {e}"))?;
+    let stdin = child.stdin.take().ok_or("servidor de lenguaje sin entrada")?;
+    let stdout = child.stdout.take().ok_or("servidor de lenguaje sin salida")?;
 
     let inner = Arc::new(Inner {
+        name,
         stdin: Mutex::new(stdin),
         child: Mutex::new(child),
         next_id: AtomicI64::new(1),
         pending: Mutex::new(HashMap::new()),
         initialized: Mutex::new(false),
-        root_uri: Mutex::new(root_uri.map(|r| uri_from_path(&r))),
+        pull_diagnostics: AtomicBool::new(false),
+        root_uri: root.clone(),
         open_docs: Mutex::new(HashMap::new()),
     });
 
-    spawn_reader(app.clone(), inner.clone(), stdout);
-    *state.0.lock().unwrap() = Some(inner.clone());
+    state.0.lock().unwrap().insert(language, inner.clone());
+    spawn_reader(app.clone(), language, inner.clone(), stdout);
 
     // initialize
-    let root = inner.root_uri.lock().unwrap().clone();
     let params = json!({
         "processId": std::process::id(),
         "rootUri": root,
+        "workspaceFolders": root.as_ref().map(|uri| json!([{ "uri": uri, "name": "proyecto" }])),
         "capabilities": {
             "textDocument": {
                 "synchronization": { "didSave": true, "dynamicRegistration": false },
@@ -408,7 +479,7 @@ pub async fn lsp_start(app: AppHandle, state: State<'_, LspState>, root_uri: Opt
                         }
                     }
                 },
-                "inlayHint": true,
+                "inlayHint": { "dynamicRegistration": false },
                 "publishDiagnostics": { "relatedInformation": false }
             },
             "workspace": {
@@ -420,57 +491,85 @@ pub async fn lsp_start(app: AppHandle, state: State<'_, LspState>, root_uri: Opt
     });
 
     let rx = send_request(&inner, "initialize", params)?;
-    let _init_result = wait_response(rx, 10000)?;
+    match wait_response(rx, 20000) {
+        Ok(reply) => {
+            let pull = reply.pointer("/capabilities/diagnosticProvider").is_some_and(|provider| !provider.is_null());
+            inner.pull_diagnostics.store(pull, Ordering::Relaxed);
+        }
+        Err(err) => {
+            state.0.lock().unwrap().retain(|_, current| !Arc::ptr_eq(current, &inner));
+            shutdown(&inner);
+            return Err(err);
+        }
+    }
     send_notification(&inner, "initialized", json!({}))?;
     *inner.initialized.lock().unwrap() = true;
-    let _ = app.emit("lsp://status", json!({"state":"ready","message":"clangd listo"}));
-    Ok(true)
+    Ok(())
 }
 
-#[tauri::command(async)]
-pub fn lsp_stop(state: State<'_, LspState>) -> Result<bool, String> {
-    let inner_opt = state.0.lock().unwrap().take();
-    if let Some(inner) = inner_opt {
-        // try graceful shutdown
-        if let Ok(rx) = send_request(&inner, "shutdown", Value::Null) {
+fn shutdown(inner: &Arc<Inner>) {
+    if *inner.initialized.lock().unwrap() {
+        if let Ok(rx) = send_request(inner, "shutdown", Value::Null) {
             let _ = wait_response(rx, 1500);
         }
-        let _ = send_notification(&inner, "exit", Value::Null);
-        if let Ok(mut child) = inner.child.lock() {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-        *inner.initialized.lock().unwrap() = false;
+        let _ = send_notification(inner, "exit", Value::Null);
     }
-    Ok(true)
+    if let Ok(mut child) = inner.child.lock() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
+
+/// Pide los errores del documento y los publica igual que si el servidor los hubiera enviado.
+fn request_diagnostics(app: AppHandle, inner: Arc<Inner>, uri: String, version: i32) {
+    if !inner.pull_diagnostics.load(Ordering::Relaxed) { return; }
+    thread::spawn(move || {
+        let request = send_request(&inner, "textDocument/diagnostic", json!({ "textDocument": { "uri": uri } }));
+        let Ok(reply) = request.and_then(|rx| wait_response(rx, 10000)) else { return };
+        let Some(items) = reply.get("items").cloned() else { return };
+        let current = inner.open_docs.lock().unwrap().get(&uri).copied();
+        if current != Some(version) { return; }
+        let _ = app.emit("lsp://diagnostics", DiagnosticPayload { uri, diagnostics: serde_json::from_value(items).unwrap_or_default() });
+    });
 }
 
 #[tauri::command]
-pub fn lsp_open(state: State<'_, LspState>, uri: String, language_id: String, version: i32, text: String) -> Result<bool, String> {
-    let inner = ensure_inner(&state)?;
+pub fn lsp_open(app: AppHandle, state: State<'_, LspState>, uri: String, language_id: String, version: i32, text: String) -> Result<bool, String> {
+    let inner = ensure_inner(&state, &uri)?;
     let uri = uri_from_path(&uri);
     inner.open_docs.lock().unwrap().insert(uri.clone(), version);
     send_notification(&inner, "textDocument/didOpen", json!({
         "textDocument": { "uri": uri, "languageId": language_id, "version": version, "text": text }
     }))?;
+    request_diagnostics(app, inner, uri, version);
     Ok(true)
 }
 
 #[tauri::command]
-pub fn lsp_change(state: State<'_, LspState>, uri: String, version: i32, text: String) -> Result<bool, String> {
-    let inner = ensure_inner(&state)?;
+pub fn lsp_change(app: AppHandle, state: State<'_, LspState>, uri: String, version: i32, text: String) -> Result<bool, String> {
+    let inner = ensure_inner(&state, &uri)?;
     let uri = uri_from_path(&uri);
     inner.open_docs.lock().unwrap().insert(uri.clone(), version);
     send_notification(&inner, "textDocument/didChange", json!({
         "textDocument": { "uri": uri, "version": version },
         "contentChanges": [ { "text": text } ]
     }))?;
+    request_diagnostics(app, inner, uri, version);
     Ok(true)
 }
 
+/// Debe coincidir con `MAX_COMPLETIONS` de `lsp.ts`: al llegar al límite, el editor vuelve a preguntar.
+const MAX_COMPLETIONS: usize = 200;
+
+/// Si `text` contiene las letras de `query` en el mismo orden, sin distinguir mayúsculas.
+fn contains_in_order(text: &str, query: &str) -> bool {
+    let mut letters = text.chars().flat_map(char::to_lowercase);
+    query.chars().flat_map(char::to_lowercase).all(|wanted| letters.any(|letter| letter == wanted))
+}
+
 #[tauri::command(async)]
-pub fn lsp_completion(state: State<'_, LspState>, uri: String, line: u32, character: u32) -> Result<Vec<CompletionItemOut>, String> {
-    let inner = ensure_inner(&state)?;
+pub fn lsp_completion(state: State<'_, LspState>, uri: String, line: u32, character: u32, prefix: String) -> Result<Vec<CompletionItemOut>, String> {
+    let inner = ensure_inner(&state, &uri)?;
     let uri = uri_from_path(&uri);
     let rx = send_request(&inner, "textDocument/completion", json!({
         "textDocument": {"uri": uri},
@@ -481,7 +580,11 @@ pub fn lsp_completion(state: State<'_, LspState>, uri: String, line: u32, charac
     let items_val = if result.is_array() { result } else { result.get("items").cloned().unwrap_or(Value::Array(vec![])) };
     let mut out: Vec<CompletionItemOut> = Vec::new();
     if let Some(arr) = items_val.as_array() {
-        for item in arr.iter().take(80) {
+        let field = |item: &Value, name: &str| item.get(name).and_then(|v| v.as_str()).unwrap_or("").to_string();
+        // Algunos servidores envían todos los nombres globales: se filtra antes de limitar.
+        let mut items: Vec<&Value> = arr.iter().filter(|item| contains_in_order(&field(item, "label"), &prefix)).collect();
+        items.sort_by_cached_key(|item| field(item, "sortText"));
+        for item in items.into_iter().take(MAX_COMPLETIONS) {
             let label = item.get("label").and_then(|v| v.as_str()).unwrap_or("").to_string();
             if label.is_empty() { continue; }
             let kind = item.get("kind").and_then(|v| v.as_u64()).map(|v| v as u32);
@@ -501,7 +604,7 @@ pub fn lsp_completion(state: State<'_, LspState>, uri: String, line: u32, charac
 
 #[tauri::command(async)]
 pub fn lsp_hover(state: State<'_, LspState>, uri: String, line: u32, character: u32) -> Result<Option<HoverOut>, String> {
-    let inner = ensure_inner(&state)?;
+    let inner = ensure_inner(&state, &uri)?;
     let uri = uri_from_path(&uri);
     let rx = send_request(&inner, "textDocument/hover", json!({
         "textDocument": {"uri": uri},
@@ -536,7 +639,7 @@ fn extract_hover_contents(v: &Value) -> String {
 
 #[tauri::command(async)]
 pub fn lsp_definition(state: State<'_, LspState>, uri: String, line: u32, character: u32) -> Result<Option<LocationOut>, String> {
-    let inner = ensure_inner(&state)?;
+    let inner = ensure_inner(&state, &uri)?;
     let uri = uri_from_path(&uri);
     let rx = send_request(&inner, "textDocument/definition", json!({
         "textDocument": {"uri": uri},
@@ -686,7 +789,7 @@ fn parse_workspace_symbols(value: &Value) -> Vec<WorkspaceSymbolOut> {
 
 #[tauri::command(async)]
 pub fn lsp_document_symbols(state: State<'_, LspState>, uri: String) -> Result<Vec<DocumentSymbolOut>, String> {
-    let inner = ensure_inner(&state)?;
+    let inner = ensure_inner(&state, &uri)?;
     let uri = uri_from_path(&uri);
     let rx = send_request(
         &inner,
@@ -698,8 +801,8 @@ pub fn lsp_document_symbols(state: State<'_, LspState>, uri: String) -> Result<V
 }
 
 #[tauri::command(async)]
-pub fn lsp_workspace_symbols(state: State<'_, LspState>, query: String) -> Result<Vec<WorkspaceSymbolOut>, String> {
-    let inner = ensure_inner(&state)?;
+pub fn lsp_workspace_symbols(state: State<'_, LspState>, uri: String, query: String) -> Result<Vec<WorkspaceSymbolOut>, String> {
+    let inner = ensure_inner(&state, &uri)?;
     let rx = send_request(&inner, "workspace/symbol", json!({ "query": query }))?;
     let result = wait_response(rx, 5000)?;
     Ok(parse_workspace_symbols(&result))
@@ -712,7 +815,7 @@ pub fn lsp_declaration(
     line: u32,
     character: u32,
 ) -> Result<Option<LocationOut>, String> {
-    let inner = ensure_inner(&state)?;
+    let inner = ensure_inner(&state, &uri)?;
     let uri = uri_from_path(&uri);
     let rx = send_request(
         &inner,
@@ -733,7 +836,7 @@ pub fn lsp_implementation(
     line: u32,
     character: u32,
 ) -> Result<Vec<LocationOut>, String> {
-    let inner = ensure_inner(&state)?;
+    let inner = ensure_inner(&state, &uri)?;
     let uri = uri_from_path(&uri);
     let rx = send_request(
         &inner,
@@ -754,7 +857,7 @@ pub fn lsp_references(
     line: u32,
     character: u32,
 ) -> Result<Vec<LocationOut>, String> {
-    let inner = ensure_inner(&state)?;
+    let inner = ensure_inner(&state, &uri)?;
     let uri = uri_from_path(&uri);
     let rx = send_request(
         &inner,
@@ -890,7 +993,7 @@ pub fn lsp_code_actions(
     character: u32,
     diagnostics: Option<Vec<LspDiagnostic>>,
 ) -> Result<Vec<CodeActionOut>, String> {
-    let inner = ensure_inner(&state)?;
+    let inner = ensure_inner(&state, &uri)?;
     let uri = uri_from_path(&uri);
     let position = json!({ "line": line, "character": character });
     let rx = send_request(
@@ -908,11 +1011,11 @@ pub fn lsp_code_actions(
 
 #[tauri::command(async)]
 pub fn lsp_execute_command(
-    state: State<'_, LspState>,
+    state: State<'_, LspState>, uri: String,
     command: String,
     arguments: Option<Value>,
 ) -> Result<bool, String> {
-    let inner = ensure_inner(&state)?;
+    let inner = ensure_inner(&state, &uri)?;
     let args = arguments.unwrap_or(Value::Array(Vec::new()));
     let rx = send_request(
         &inner,
@@ -925,7 +1028,7 @@ pub fn lsp_execute_command(
 
 #[tauri::command(async)]
 pub fn lsp_inlay_hints(state: State<'_, LspState>, uri: String) -> Result<Vec<InlayHintOut>, String> {
-    let inner = ensure_inner(&state)?;
+    let inner = ensure_inner(&state, &uri)?;
     let uri = uri_from_path(&uri);
     let rx = send_request(
         &inner,
@@ -943,7 +1046,7 @@ pub fn lsp_prepare_rename(
     line: u32,
     character: u32,
 ) -> Result<Option<PrepareRenameOut>, String> {
-    let inner = ensure_inner(&state)?;
+    let inner = ensure_inner(&state, &uri)?;
     let uri = uri_from_path(&uri);
     let rx = send_request(
         &inner,
@@ -978,7 +1081,7 @@ pub fn lsp_rename_symbol(
     if new_name.trim().is_empty() {
         return Err("El nuevo nombre no puede estar vacío".to_string());
     }
-    let inner = ensure_inner(&state)?;
+    let inner = ensure_inner(&state, &uri)?;
     let uri = uri_from_path(&uri);
     let rx = send_request(
         &inner,
@@ -1030,7 +1133,7 @@ pub fn lsp_signature_help(
     line: u32,
     character: u32,
 ) -> Result<Option<SignatureHelpOut>, String> {
-    let inner = ensure_inner(&state)?;
+    let inner = ensure_inner(&state, &uri)?;
     let uri = uri_from_path(&uri);
     let rx = send_request(
         &inner,
@@ -1051,7 +1154,7 @@ pub fn lsp_format(
     tab_size: u32,
     insert_spaces: bool,
 ) -> Result<Vec<RenameEditOut>, String> {
-    let inner = ensure_inner(&state)?;
+    let inner = ensure_inner(&state, &uri)?;
     let uri = uri_from_path(&uri);
     let rx = send_request(
         &inner,
@@ -1069,7 +1172,7 @@ pub fn lsp_format(
 
 #[tauri::command]
 pub fn lsp_close(state: State<'_, LspState>, uri: String) -> Result<bool, String> {
-    let inner = ensure_inner(&state)?;
+    let inner = ensure_inner(&state, &uri)?;
     let uri = uri_from_path(&uri);
     inner.open_docs.lock().unwrap().remove(&uri);
     send_notification(&inner, "textDocument/didClose", json!({
@@ -1081,6 +1184,13 @@ pub fn lsp_close(state: State<'_, LspState>, uri: String) -> Result<bool, String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn matches_typed_letters_in_order() {
+        assert!(contains_in_order("getElementById", "gebi"));
+        assert!(contains_in_order("total", ""));
+        assert!(!contains_in_order("total", "lat"));
+    }
 
     #[test]
     fn parses_signature_help_with_offsets_and_text_labels() {

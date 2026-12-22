@@ -6,7 +6,7 @@ const MAX_FILES: usize = 20_000;
 const MAX_RESULTS: usize = 500;
 const MAX_FILE_SIZE: u64 = 2 * 1024 * 1024;
 const MAX_PREVIEW: usize = 200;
-const IGNORED_DIRS: &[&str] = &["node_modules", "target", "dist", "build", "out", "bin"];
+const IGNORED_DIRS: &[&str] = &["node_modules", "target", "dist", "build", "out", "bin", "venv", "__pycache__"];
 
 #[derive(Serialize, Debug, PartialEq)]
 pub struct SearchMatch {

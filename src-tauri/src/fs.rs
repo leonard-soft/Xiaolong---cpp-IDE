@@ -31,7 +31,7 @@ pub fn fs_list_dir(path: String) -> Result<Vec<DirEntry>, String> {
         let entry = entry.map_err(|e| e.to_string())?;
         let p = entry.path();
         let name = entry.file_name().to_string_lossy().to_string();
-        if name == ".git" || name == "node_modules" || name == "target" || name == "dist" || name == ".opencode" {
+        if name == ".git" || name == "node_modules" || name == "target" || name == "dist" || name == ".opencode" || name == "__pycache__" {
             continue;
         }
         let is_dir = p.is_dir();

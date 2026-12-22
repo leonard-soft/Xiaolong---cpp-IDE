@@ -89,9 +89,11 @@ export function languageNameForPath(path: string): string {
     case ".c": case ".h": return "C";
     case ".rs": return "Rust";
     case ".ts": case ".tsx": return "TypeScript";
-    case ".js": case ".jsx": return "JavaScript";
+    case ".js": case ".mjs": case ".cjs": case ".jsx": return "JavaScript";
+    case ".py": case ".pyi": return "Python";
+    case ".ipynb": return "Cuaderno de Jupyter";
     case ".json": return "JSON";
-    case ".html": return "HTML";
+    case ".html": case ".htm": return "HTML";
     case ".css": return "CSS";
     case ".md": return "Markdown";
     case ".toml": return "TOML";
@@ -99,7 +101,7 @@ export function languageNameForPath(path: string): string {
   }
 }
 
-/** Icono compacto para C/C++ y archivos de configuración del proyecto; el resto mantiene ◆. */
+/** Distintivo de los lenguajes del IDE y de la configuración del proyecto; el resto usa el icono genérico. */
 export function fileIcon(path: string): { label: string; className: string } | null {
   const name = basename(path);
   const ext = extname(path);
@@ -112,6 +114,11 @@ export function fileIcon(path: string): { label: string; className: string } | n
   if (ext === ".h") return { label: "H", className: "file-h" };
   if (ext === ".c") return { label: "C", className: "file-c" };
   if (ext === ".cpp" || ext === ".cc" || ext === ".cxx") return { label: "C+", className: "file-cpp" };
+  if (ext === ".py" || ext === ".pyi") return { label: "PY", className: "file-py" };
+  if (ext === ".ipynb") return { label: "NB", className: "file-notebook" };
+  if (ext === ".js" || ext === ".mjs" || ext === ".cjs" || ext === ".jsx") return { label: "JS", className: "file-js" };
+  if (ext === ".html" || ext === ".htm") return { label: "<>", className: "file-html" };
+  if (ext === ".css" || ext === ".scss" || ext === ".less") return { label: "#", className: "file-css" };
   return null;
 }
 
@@ -119,5 +126,5 @@ export function isTextLike(path: string): boolean {
   const name = basename(path);
   if (name === "Makefile" || name === "makefile" || name === "GNUmakefile") return true;
   const ext = extname(path);
-  return [".cpp",".cc",".cxx",".hpp",".hh",".hxx",".c",".h",".rs",".ts",".tsx",".js",".jsx",".json",".html",".css",".md",".toml",".txt",".yml",".yaml",".xml",".svg",".gitignore",".lock",".cfg",".ini",".py",".java",".go",".cmake",".sh",".ipp",".inl",".tpp"].includes(ext) || name.startsWith(".");
+  return [".cpp",".cc",".cxx",".hpp",".hh",".hxx",".c",".h",".rs",".ts",".tsx",".js",".mjs",".cjs",".jsx",".json",".html",".htm",".css",".scss",".less",".csv",".pyi",".ipynb",".md",".toml",".txt",".yml",".yaml",".xml",".svg",".gitignore",".lock",".cfg",".ini",".py",".java",".go",".cmake",".sh",".ipp",".inl",".tpp"].includes(ext) || name.startsWith(".");
 }

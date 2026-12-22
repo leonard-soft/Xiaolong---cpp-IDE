@@ -1,11 +1,12 @@
 import { invoke } from "@tauri-apps/api/core";
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { listen } from "@tauri-apps/api/event";
 import type { CompletionContext, CompletionResult, Completion } from "@codemirror/autocomplete";
 import type { EditorView, Tooltip } from "@codemirror/view";
 import { StateEffect, StateField, RangeSet } from "@codemirror/state";
 import { Decoration, EditorView as EV, showTooltip, gutter, GutterMarker } from "@codemirror/view";
 import type { DecorationSet } from "@codemirror/view";
 import { icon } from "./icons";
+import { extname } from "./workspace";
 
 export type LspDiagnostic = {
   range: { start: { line: number; character: number }; end: { line: number; character: number } };
@@ -163,108 +164,148 @@ function pathToUri(path: string): string {
   return encoded.startsWith("/") ? `file://${encoded}` : `file:///${encoded}`;
 }
 
-function langFromPath(path: string): string {
-  const lower = path.toLowerCase();
-  if (lower.endsWith(".c")) return "c";
-  return "cpp";
-}
+type LspLanguage = "cpp" | "python" | "javascript" | "html" | "css";
+
+/** Lenguaje del servidor e identificador LSP de cada extensión. */
+const LANGUAGES: Record<string, [LspLanguage, string]> = {
+  ".c": ["cpp", "c"], ".h": ["cpp", "cpp"], ".cpp": ["cpp", "cpp"], ".cc": ["cpp", "cpp"], ".cxx": ["cpp", "cpp"],
+  ".hpp": ["cpp", "cpp"], ".hh": ["cpp", "cpp"], ".hxx": ["cpp", "cpp"],
+  ".py": ["python", "python"], ".pyi": ["python", "python"],
+  ".js": ["javascript", "javascript"], ".mjs": ["javascript", "javascript"], ".cjs": ["javascript", "javascript"],
+  ".jsx": ["javascript", "javascriptreact"], ".ts": ["javascript", "typescript"], ".tsx": ["javascript", "typescriptreact"],
+  ".html": ["html", "html"], ".htm": ["html", "html"],
+  ".css": ["css", "css"], ".scss": ["css", "scss"], ".less": ["css", "less"],
+};
+
+const INSTALL_HINTS: Record<LspLanguage, string> = {
+  cpp: "clangd",
+  python: "pyright (npm install -g pyright)",
+  javascript: "TypeScript 7 (npm install -g typescript)",
+  html: "vscode-langservers-extracted (npm install -g vscode-langservers-extracted)",
+  css: "vscode-langservers-extracted (npm install -g vscode-langservers-extracted)",
+};
+
+/** Límite de `lsp_completion`: si se alcanza, puede haber más sugerencias. */
+const MAX_COMPLETIONS = 200;
+
+export type LspStatus = {
+  state: "none" | "starting" | "ready" | "missing" | "error";
+  /** Texto corto para la barra de estado. */
+  label: string;
+  detail: string;
+};
 
 export class LspClient {
   private uri: string | null = null;
+  private language: LspLanguage | null = null;
   private version = 1;
-  private started = false;
   private ready = false;
-  private unlisteners: UnlistenFn[] = [];
+  private root: string | null = null;
+  /** Cambia con cada documento: descarta los arranques que ya no interesan. */
+  private request = 0;
+  private listening: Promise<unknown> | null = null;
+  /** Arranque en curso de cada servidor: abrir un documento antes de que termine lo confundiría. */
+  private starting = new Map<LspLanguage, Promise<unknown>>();
   private view: EditorView | null = null;
   private changeTimer: number | null = null;
   private lastDiagnostics: LspDiagnostic[] = [];
-  onStatus?: (msg: string) => void;
+  onStatus?: (status: LspStatus) => void;
   onDiagnostics?: (summary: string, diagnostics: LspDiagnostic[]) => void;
   /** Navega a un archivo/línea (el host decide si abrir el archivo o cambiar de tab). */
   onNavigate?: (target: LspNavigationTarget) => void | Promise<void>;
 
   setView(view: EditorView) { this.view = view; }
   getUri(): string | null { return this.uri; }
-  getDiagnostics(): LspDiagnostic[] { return this.lastDiagnostics; }
-  isReady(): boolean { return this.started && this.ready; }
+  isReady(): boolean { return this.ready; }
 
-  private starting: Promise<void> | null = null;
-
-  /** Las llamadas simultáneas comparten el mismo arranque. */
-  async start(rootPath?: string): Promise<void> {
-    if (this.started) return;
-    this.starting ??= this.connect(rootPath).finally(() => { this.starting = null; });
-    await this.starting;
+  /** Carpeta del proyecto; el próximo documento reinicia su servidor si cambió. */
+  setRoot(root: string): void {
+    if (this.root === root) return;
+    this.root = root;
+    this.ready = false;
   }
 
-  private async connect(rootPath?: string): Promise<void> {
+  private async listen(): Promise<void> {
+    await listen<DiagnosticPayload>("lsp://diagnostics", ({ payload }) => {
+      if (!this.uri || !this.sameUri(payload.uri, this.uri)) return;
+      this.showDiagnostics(payload.diagnostics);
+    });
+    await listen<{ language: LspLanguage; message: string }>("lsp://status", ({ payload }) => {
+      if (payload.language !== this.language) return;
+      this.ready = false;
+      this.onStatus?.({ state: "error", label: "Servidor detenido", detail: `El servidor de lenguaje se detuvo: ${payload.message}` });
+    });
+  }
+
+  private showDiagnostics(diagnostics: LspDiagnostic[]): void {
+    this.lastDiagnostics = diagnostics;
+    this.view?.dispatch({ effects: setDiagnosticsEffect.of(diagnostics) });
+    this.onDiagnostics?.(renderDiagnosticsPanel(diagnostics), diagnostics);
+  }
+
+  /** Muestra al servidor de su lenguaje el archivo de la vista activa; lo arranca si hace falta. */
+  async openDocument(path: string): Promise<void> {
+    const uri = pathToUri(path);
+    if (this.ready && this.uri && this.sameUri(this.uri, uri)) { await this.pushChange(this.view?.state.doc.toString() ?? ""); return; }
+    const [language, languageId] = LANGUAGES[extname(path)] ?? [null, ""];
+    const closed = this.closeDocument();
+    if (!language) { this.onStatus?.({ state: "none", label: "", detail: "" }); return; }
+    const request = this.request;
+    this.language = language;
+    this.onStatus?.({ state: "starting", label: "Preparando ayuda", detail: "Iniciando el servidor de lenguaje" });
     try {
-      const u1 = await listen<DiagnosticPayload>("lsp://diagnostics", (event) => {
-        const payload = event.payload;
-        if (!payload) return;
-        if (this.uri && payload.uri && !this.sameUri(payload.uri, this.uri)) return;
-        this.lastDiagnostics = payload.diagnostics || [];
-        if (this.view) this.view.dispatch({ effects: setDiagnosticsEffect.of(this.lastDiagnostics) });
-        this.onDiagnostics?.(renderDiagnosticsPanel(this.lastDiagnostics), this.lastDiagnostics);
-      });
-      const u2 = await listen<{ state: string; message: string }>("lsp://status", (event) => {
-        const p = event.payload;
-        if (p?.state === "ready") { this.ready = true; this.onStatus?.("clangd listo"); }
-        else if (p?.state === "error" || p?.state === "stopped") { this.ready = false; this.onStatus?.(`clangd: ${p.message || p.state}`); }
-      });
-      const u3 = await listen<{ method: string; message: string }>("lsp://log", () => {});
-      this.unlisteners.push(u1, u2, u3);
-      const rootUri = rootPath ? pathToUri(rootPath) : undefined;
-      await invoke("lsp_start", { rootUri });
-      this.started = true;
+      await Promise.all([closed, (this.listening ??= this.listen())]);
+      if (request !== this.request) return;
+      const start = Promise.resolve(this.starting.get(language)).catch(() => {})
+        .then(() => (request === this.request ? invoke<string | null>("lsp_start", { uri, rootUri: this.root ?? undefined }) : null));
+      this.starting.set(language, start);
+      const server = await start;
+      if (request !== this.request) return;
+      if (!server) {
+        this.onStatus?.({
+          state: "missing",
+          label: language === "cpp" ? "Sin clangd" : "Ayuda básica",
+          detail: `Para más autocompletado y ver errores al escribir, instala ${INSTALL_HINTS[language]}`,
+        });
+        return;
+      }
+      this.version = 1;
+      this.uri = uri;
+      await invoke("lsp_open", { uri, languageId, version: this.version, text: this.view?.state.doc.toString() ?? "" });
+      if (request !== this.request) return;
       this.ready = true;
-      this.onStatus?.("clangd conectado (LSP activo)");
+      this.onStatus?.({ state: "ready", label: server, detail: `${server} conectado` });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      this.started = false; this.ready = false;
-      this.onStatus?.(`LSP no disponible: ${msg}`);
+      if (request === this.request) this.onStatus?.({ state: "error", label: "Ayuda básica", detail: `El servidor de lenguaje falló: ${String(err)}` });
     }
   }
 
-  async openDocument(path: string, text: string): Promise<void> {
-    if (!this.started) return;
-    const nextUri = pathToUri(path);
-    if (this.uri && this.sameUri(this.uri, nextUri)) { await this.pushChange(text, true); return; }
-    // Se cambia antes de esperar: los diagnósticos del documento anterior ya no son para esta vista.
-    const previous = this.uri;
-    this.uri = nextUri;
-    if (previous) { try { await invoke("lsp_close", { uri: previous }); } catch { /* ignore */ } }
-    if (this.uri !== nextUri) return;
-    this.version = 1;
-    this.lastDiagnostics = [];
-    if (this.view) this.view.dispatch({ effects: setDiagnosticsEffect.of([]) });
-    this.onDiagnostics?.("Sin diagnósticos", []);
-    try { await invoke("lsp_open", { uri: this.uri, languageId: langFromPath(path), version: this.version, text }); } catch { /* ignore */ }
-  }
-
   async closeDocument(): Promise<void> {
-    if (!this.started || !this.uri) return;
-    try { await invoke("lsp_close", { uri: this.uri }); } catch { /* ignore */ }
+    const uri = this.uri;
+    this.request += 1;
     this.uri = null;
-    this.lastDiagnostics = [];
-    if (this.view) this.view.dispatch({ effects: setDiagnosticsEffect.of([]) });
-    this.onDiagnostics?.("Sin diagnósticos", []);
+    this.language = null;
+    this.ready = false;
+    if (this.changeTimer) { window.clearTimeout(this.changeTimer); this.changeTimer = null; }
+    this.showDiagnostics([]);
+    if (uri) { try { await invoke("lsp_close", { uri }); } catch { /* el servidor ya terminó */ } }
   }
 
   scheduleChange(docText: string): void {
-    if (!this.started || !this.uri) return;
+    if (!this.ready) return;
     if (this.changeTimer) window.clearTimeout(this.changeTimer);
     this.changeTimer = window.setTimeout(() => { this.changeTimer = null; this.pushChange(docText).catch(() => {}); }, 250);
   }
 
-  private async pushChange(docText: string, _force = false): Promise<void> {
-    if (!this.started || !this.uri) return;
+  private async pushChange(docText: string): Promise<void> {
+    if (!this.ready || !this.uri) return;
     this.version += 1;
     try { await invoke("lsp_change", { uri: this.uri, version: this.version, text: docText }); } catch { /* ignore */ }
   }
 
   async completion(context: CompletionContext): Promise<CompletionResult | null> {
-    if (!this.started || !this.ready || !this.uri) return null;
+    // HTML y CSS ya traen sus sugerencias en el editor, y son inmediatas.
+    if (!this.ready || !this.uri || this.language === "html" || this.language === "css") return null;
     const word = context.matchBefore(/[A-Za-z_][A-Za-z0-9_]*(?:(?:\.|->|::)[A-Za-z_][A-Za-z0-9_]*)*|\.|->|::/);
     if (!word && !context.explicit) return null;
     if (word && word.from === word.to && !context.explicit) return null;
@@ -275,24 +316,22 @@ export class LspClient {
     const line = context.state.doc.lineAt(pos);
     const lineNum = line.number - 1;
     const character = pos - line.from;
+    const prefix = context.matchBefore(/[A-Za-z_][A-Za-z0-9_]*/);
     try {
-      const items = await invoke<Array<{ label: string; kind?: number; detail?: string; insert_text?: string; insert_text_format?: number }>>("lsp_completion", { uri: this.uri, line: lineNum, character });
+      const items = await invoke<Array<{ label: string; kind?: number; detail?: string; insert_text?: string; insert_text_format?: number }>>("lsp_completion", { uri: this.uri, line: lineNum, character, prefix: prefix?.text ?? "" });
       if (!items || items.length === 0) return null;
       const options: Completion[] = items.map((it) => {
         const isSnippet = it.insert_text_format === 2;
         const insert = isSnippet ? it.label : (it.insert_text || it.label);
         return { label: it.label, detail: it.detail, type: mapCompletionKind(it.kind), apply: insert, boost: 50 };
       });
-      // find the plain identifier prefix to replace
-      const prefix = context.matchBefore(/[A-Za-z_][A-Za-z0-9_]*/);
-      const from = prefix ? prefix.from : pos;
-      return { from, options, validFor: /[A-Za-z_][A-Za-z0-9_]*/ };
+      return { from: prefix ? prefix.from : pos, options, ...(items.length < MAX_COMPLETIONS ? { validFor: /^\w*$/ } : {}) };
     } catch { return null; }
   }
 
   async hoverTooltip(view: EditorView, pos: number): Promise<Tooltip | null> {
-    // clangd solo tiene abierto el documento del editor activo.
-    if (view !== this.view || !this.started || !this.ready || !this.uri) return null;
+    // El servidor solo tiene abierto el documento del editor activo.
+    if (view !== this.view || !this.ready || !this.uri) return null;
     const line = view.state.doc.lineAt(pos);
     const lineNum = line.number - 1;
     const character = pos - line.from;
@@ -315,7 +354,7 @@ export class LspClient {
 
   /** Ir a definición o declaración. Devuelve true si se navegó. */
   async goTo(kind: "definition" | "declaration", pos?: { line: number; character: number }): Promise<boolean> {
-    if (!this.started || !this.ready || !this.uri) return false;
+    if (!this.ready || !this.uri) return false;
     const { line, character } = this.currentPos(pos);
     const command = kind === "definition" ? "lsp_definition" : "lsp_declaration";
     try {
@@ -328,7 +367,7 @@ export class LspClient {
 
   /** Todas las implementaciones del símbolo bajo el cursor. */
   async implementation(pos?: { line: number; character: number }): Promise<LspLocation[]> {
-    if (!this.started || !this.ready || !this.uri) return [];
+    if (!this.ready || !this.uri) return [];
     const { line, character } = this.currentPos(pos);
     try {
       const res = await invoke<LspLocation[]>("lsp_implementation", { uri: this.uri, line, character });
@@ -340,7 +379,7 @@ export class LspClient {
 
   /** Todas las referencias del símbolo bajo el cursor (incluye la declaración). */
   async references(pos?: { line: number; character: number }): Promise<LspLocation[]> {
-    if (!this.started || !this.ready || !this.uri) return [];
+    if (!this.ready || !this.uri) return [];
     const { line, character } = this.currentPos(pos);
     try {
       const res = await invoke<LspLocation[]>("lsp_references", { uri: this.uri, line, character });
@@ -352,7 +391,7 @@ export class LspClient {
 
   /** Símbolos (outline) del documento activo, en árbol. */
   async documentSymbols(): Promise<LspDocumentSymbol[]> {
-    if (!this.started || !this.ready || !this.uri) return [];
+    if (!this.ready || !this.uri) return [];
     try {
       return (await invoke<LspDocumentSymbol[]>("lsp_document_symbols", { uri: this.uri })) ?? [];
     } catch {
@@ -371,7 +410,7 @@ export class LspClient {
 
   /** Verifica si el símbolo bajo el cursor se puede renombrar y da el nombre inicial. */
   async prepareRename(pos?: { line: number; character: number }): Promise<LspPrepareRename | null> {
-    if (!this.started || !this.ready || !this.uri) return null;
+    if (!this.ready || !this.uri) return null;
     const { line, character } = this.currentPos(pos);
     try {
       return await invoke<LspPrepareRename | null>("lsp_prepare_rename", { uri: this.uri, line, character });
@@ -382,7 +421,7 @@ export class LspClient {
 
   /** Devuelve todos los edits del WorkspaceEdit resultante del rename. */
   async renameSymbol(newName: string, pos?: { line: number; character: number }): Promise<LspRenameEdit[]> {
-    if (!this.started || !this.ready || !this.uri) return [];
+    if (!this.ready || !this.uri) return [];
     const { line, character } = this.currentPos(pos);
     try {
       return (await invoke<LspRenameEdit[]>("lsp_rename_symbol", {
@@ -397,7 +436,7 @@ export class LspClient {
   }
 
   async signatureHelp(pos: { line: number; character: number }): Promise<LspSignatureHelp | null> {
-    if (!this.started || !this.ready || !this.uri) return null;
+    if (!this.ready || !this.uri) return null;
     try {
       return await invoke<LspSignatureHelp | null>("lsp_signature_help", { uri: this.uri, ...pos });
     } catch {
@@ -405,9 +444,9 @@ export class LspClient {
     }
   }
 
-  /** Ediciones para formatear el documento activo; lanza si clangd falla. */
+  /** Ediciones para formatear el documento activo; lanza si el servidor falla. */
   async format(tabSize: number, insertSpaces: boolean): Promise<LspRenameEdit[]> {
-    if (!this.started || !this.ready || !this.uri) return [];
+    if (!this.ready || !this.uri) return [];
     return await invoke<LspRenameEdit[]>("lsp_format", { uri: this.uri, tabSize, insertSpaces });
   }
 
@@ -416,7 +455,7 @@ export class LspClient {
     pos?: { line: number; character: number },
     diagnostics?: LspDiagnostic[],
   ): Promise<LspCodeAction[]> {
-    if (!this.started || !this.ready || !this.uri) return [];
+    if (!this.ready || !this.uri) return [];
     const { line, character } = this.currentPos(pos);
     try {
       return (await invoke<LspCodeAction[]>("lsp_code_actions", {
@@ -432,17 +471,17 @@ export class LspClient {
 
   /** Ejecuta un comando devuelto por una code action (p. ej. organize imports). */
   async executeCommand(command: string, args?: unknown): Promise<boolean> {
-    if (!this.started || !this.ready) return false;
+    if (!this.ready || !this.uri) return false;
     try {
-      return await invoke<boolean>("lsp_execute_command", { command, arguments: args ?? [] });
+      return await invoke<boolean>("lsp_execute_command", { uri: this.uri, command, arguments: args ?? [] });
     } catch {
       return false;
     }
   }
 
-  /** Inlay hints de clangd para el documento activo. */
+  /** Inlay hints para el documento activo. */
   async inlayHints(): Promise<LspInlayHint[]> {
-    if (!this.started || !this.ready || !this.uri) return [];
+    if (!this.ready || !this.uri) return [];
     try {
       return (await invoke<LspInlayHint[]>("lsp_inlay_hints", { uri: this.uri })) ?? [];
     } catch {
@@ -452,9 +491,9 @@ export class LspClient {
 
   /** Búsqueda de símbolos en todo el workspace. */
   async workspaceSymbols(query: string): Promise<LspWorkspaceSymbol[]> {
-    if (!this.started || !this.ready) return [];
+    if (!this.ready || !this.uri) return [];
     try {
-      return (await invoke<LspWorkspaceSymbol[]>("lsp_workspace_symbols", { query })) ?? [];
+      return (await invoke<LspWorkspaceSymbol[]>("lsp_workspace_symbols", { uri: this.uri, query })) ?? [];
     } catch {
       return [];
     }
@@ -479,7 +518,6 @@ export class LspClient {
     const norm = (s: string) => { try { return decodeURI(s); } catch { return s; } };
     return norm(a).replace(/\\/g, "/") === norm(b).replace(/\\/g, "/");
   }
-  dispose(): void { for (const u of this.unlisteners) u(); this.unlisteners = []; }
 }
 
 function mapCompletionKind(kind?: number): string {

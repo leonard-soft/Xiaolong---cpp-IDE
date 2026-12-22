@@ -3,15 +3,20 @@ mod fs;
 mod git;
 mod github;
 mod lsp;
+mod notebook;
+mod preview;
 mod project;
 mod project_settings;
 mod search;
 mod task_runner;
 mod terminal;
+mod tools;
 
 use debug::DebugState;
 use github::GithubState;
 use lsp::LspState;
+use notebook::NotebookState;
+use preview::PreviewState;
 use task_runner::TaskState;
 use tauri::Manager;
 use terminal::TerminalState;
@@ -21,11 +26,13 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
-        .manage(LspState::new())
+        .manage(LspState::default())
         .manage(TaskState::default())
         .manage(TerminalState::default())
         .manage(DebugState::default())
         .manage(GithubState::default())
+        .manage(NotebookState::default())
+        .manage(PreviewState::default())
         .invoke_handler(tauri::generate_handler![
             fs::fs_read_file,
             fs::fs_write_file,
@@ -46,6 +53,12 @@ pub fn run() {
             project_settings::project_new,
             project_settings::project_default_task,
             task_runner::project_task_run,
+            task_runner::project_file_run,
+            notebook::notebook_start,
+            notebook::notebook_send,
+            notebook::notebook_interrupt,
+            notebook::notebook_stop,
+            preview::preview_url,
             task_runner::project_task_input,
             task_runner::project_task_stop,
             git::git_status,
@@ -79,7 +92,6 @@ pub fn run() {
             debug::debug_send,
             debug::debug_stop,
             lsp::lsp_start,
-            lsp::lsp_stop,
             lsp::lsp_open,
             lsp::lsp_close,
             lsp::lsp_change,
@@ -104,6 +116,7 @@ pub fn run() {
         .run(|app, event| {
             if let tauri::RunEvent::Exit = event {
                 app.state::<TaskState>().kill();
+                app.state::<NotebookState>().kill_all();
                 app.state::<DebugState>().close(&app.state::<TerminalState>(), None);
             }
         });

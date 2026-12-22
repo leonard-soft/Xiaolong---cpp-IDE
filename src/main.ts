@@ -1,9 +1,9 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { confirm } from "@tauri-apps/plugin-dialog";
-import { Annotation, Compartment, EditorState, Transaction, type Extension, type StateEffect } from "@codemirror/state";
+import { Annotation, Compartment, EditorState, Prec, Transaction, type Extension, type StateEffect } from "@codemirror/state";
 import { EditorView, keymap, lineNumbers, highlightActiveLineGutter, highlightActiveLine, drawSelection, rectangularSelection, crosshairCursor, type ViewUpdate } from "@codemirror/view";
-import { defaultKeymap, history, historyKeymap, indentWithTab, insertNewline, insertNewlineAndIndent, moveLineUp, moveLineDown, copyLineDown, deleteLine, toggleLineComment, toggleBlockComment, toggleComment, addCursorAbove, addCursorBelow, selectLine } from "@codemirror/commands";
-import { acceptCompletion, autocompletion, closeBrackets, closeBracketsKeymap } from "@codemirror/autocomplete";
+import { defaultKeymap, history, historyKeymap, indentWithTab, insertNewline, insertNewlineAndIndent, moveLineUp, moveLineDown, copyLineDown, deleteLine, toggleBlockComment, toggleComment, addCursorAbove, addCursorBelow, selectLine } from "@codemirror/commands";
+import { acceptCompletion, autocompletion, closeBrackets, closeBracketsKeymap, type CompletionContext, type CompletionSource } from "@codemirror/autocomplete";
 import { searchKeymap, highlightSelectionMatches } from "@codemirror/search";
 import { cpp } from "@codemirror/lang-cpp";
 import { oneDarkHighlightStyle } from "@codemirror/theme-one-dark";
@@ -21,26 +21,40 @@ import { detectProjectConfig, PROJECT_CONFIG_KINDS, renderProjectConfig } from "
 import {
   cleanProject, cmakeStatus, createCmakeProject, DEFAULT_PROJECT_SETTINGS, formatList,
   loadDefaultTask, loadProjectSettings, newProject, reconfigureCmake, saveProjectSettings, splitList,
-  type ConfigFormat, type ProfileId, type ProjectProfile, type ProjectSettings, type ProjectTargetKind,
+  type BuildResult, type ConfigFormat, type ProfileId, type ProjectProfile, type ProjectSettings, type ProjectTargetKind,
 } from "./editor/projectSettings";
-import { onTaskOutput, runTask, sendTaskInput, stopTask, type TaskId, type TaskOutputEvent } from "./editor/taskRunner";
+import { onTaskOutput, runFile, runTask, sendTaskInput, stopTask, type TaskId, type TaskOutputEvent } from "./editor/taskRunner";
 import { ProblemCollector, resolveProblemPath, type Problem } from "./editor/problemMatchers";
 import { invoke } from "@tauri-apps/api/core";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import { breakpointExtension, BreakpointStore, editConditionAtCursor, setBreakpoints, setStopLine, toggleBreakpointAtCursor } from "./editor/breakpoints";
 import { Debugger } from "./editor/debugger";
 import { GitPanel } from "./editor/gitPanel";
 import { GithubAccount } from "./editor/github";
-import { isCppPath, languageExtension } from "./editor/languages";
+import { basicCompletion, isCppPath, languageExtension, runKind } from "./editor/languages";
+import type { NotebookView } from "./editor/notebook";
 import { signatureHelpExtension } from "./editor/signatureHelp";
 import { listProjectFiles, ProjectSearch, relativePath } from "./editor/projectSearch";
 import { loadSession, saveSession } from "./editor/session";
 import { TerminalPanel } from "./editor/terminal";
 import { renderOutline, renderSymbolSearchResults, type SymbolTarget } from "./editor/symbols";
-import { basename, createFile, createFolder, dirname, extname, fileIcon, isTextLike, languageNameForPath, listDir, pathFromUri, pickFolder, readFile, removePath, renamePath, writeFile, type FsEntry } from "./editor/workspace";
+import { basename, createFile, createFolder, dirname, fileIcon, isTextLike, languageNameForPath, listDir, pathFromUri, pickFolder, readFile, removePath, renamePath, writeFile, type FsEntry } from "./editor/workspace";
 import { hydrateIcons, icon } from "./editor/icons";
 import type { EditorSettings, FindMatch } from "./editor/types";
 
 const BASE_DEFAULT_KEYMAP = defaultKeymap.filter((b) => b.run !== toggleComment && b.run !== toggleBlockComment);
+const EDITING_KEYMAP = [
+  { key: "Mod-Shift-k", run: deleteLine },
+  { key: "Alt-ArrowUp", run: moveLineUp },
+  { key: "Alt-ArrowDown", run: moveLineDown },
+  { key: "Shift-Alt-ArrowDown", run: copyLineDown },
+  { key: "Mod-l", run: selectLine },
+  { key: "Mod-Alt-ArrowUp", run: addCursorAbove },
+  { key: "Mod-Alt-ArrowDown", run: addCursorBelow },
+  ...BASE_DEFAULT_KEYMAP, ...historyKeymap, indentWithTab,
+];
+/** Una celda de cuaderno crece con su contenido en lugar de tener su propia barra. */
+const CELL_THEME = EditorView.theme({ "&": { height: "auto" }, ".cm-content": { padding: "8px 0" }, ".cm-line": { padding: "0 12px" } });
 
 type OpenFile = {
   path: string;
@@ -48,10 +62,12 @@ type OpenFile = {
   content: string;
   savedContent: string;
   scrollTop: number;
+  /** Cuaderno que se muestra como texto porque su contenido no se pudo interpretar. */
+  asText?: boolean;
 };
 
 /** Cada uno de los editores visibles: uno, o dos con la vista dividida. */
-type Pane = { el: HTMLElement; title: HTMLElement; view: EditorView; path: string | null; sticky: StickyScroll };
+type Pane = { el: HTMLElement; title: HTMLElement; notebookEl: HTMLElement; view: EditorView; path: string | null; sticky: StickyScroll };
 
 /** Cambio que no debe repetirse en el otro editor: ya viene de él o reemplaza el archivo mostrado. */
 const localChange = Annotation.define<boolean>();
@@ -146,6 +162,7 @@ class EditorApp {
   // Workspace / tabs
   private workspaceRoot: string | null = null;
   private openFiles: OpenFile[] = [];
+  private notebooks = new Map<OpenFile, NotebookView>();
   private expandedDirs = new Set<string>();
   private outlineTimer: number | null = null;
   private symbolSearchRows: HTMLElement[] = [];
@@ -156,7 +173,7 @@ class EditorApp {
   private projectConfiguration: ProjectSettings | null = null;
   private configSummary = "Configuración: sin detectar";
   private taskUnlisten: (() => void) | null = null;
-  private currentTask: TaskId | null = null;
+  private currentTask: TaskId | "file" | null = null;
   private taskRunning = false;
   private taskStopping = false;
   private taskOutputLength = 0;
@@ -217,13 +234,13 @@ class EditorApp {
 
     this.panes = [this.createPane()];
     this.setActivePane(this.panes[0]!);
-    this.lsp.onStatus = (msg) => {
-      this.lspInfoEl.textContent = msg.includes("listo") || msg.includes("conectado") ? "clangd" : (msg.includes("no disponible") ? "Sin clangd" : "Iniciando clangd");
-      this.lspInfoEl.title = msg;
-      this.lspInfoEl.classList.toggle("is-match", msg.includes("listo") || msg.includes("conectado"));
-      this.lspInfoEl.classList.toggle("is-off", msg.includes("no disponible") || msg.includes("error") || msg.includes("detuvo"));
-      this.setStatus(msg);
-      if (msg.includes("listo") || msg.includes("conectado")) {
+    this.lsp.onStatus = ({ state, label, detail }) => {
+      this.lspInfoEl.textContent = label;
+      this.lspInfoEl.title = detail;
+      this.lspInfoEl.classList.toggle("is-match", state === "ready");
+      this.lspInfoEl.classList.toggle("is-off", state === "error" || label === "Sin clangd");
+      if (state === "error") this.setStatus(detail);
+      if (state === "ready") {
         void this.refreshOutline();
         this.scheduleInlayHints(500);
       }
@@ -270,15 +287,17 @@ class EditorApp {
     const host = document.createElement("div");
     host.className = "editor-host";
     host.setAttribute("aria-label", "Editor de código");
-    el.append(header, stickyEl, host);
+    const notebookEl = document.createElement("div");
+    notebookEl.className = "notebook-host";
+    el.append(header, stickyEl, host, notebookEl);
     this.mustGet<HTMLElement>("#editor-panes").append(el);
 
-    const pane: Pane = { el, title, path: null, sticky: new StickyScroll(stickyEl), view: undefined! };
+    const pane: Pane = { el, title, notebookEl, path: null, sticky: new StickyScroll(stickyEl), view: undefined! };
     pane.view = new EditorView({ parent: host, state: EditorState.create({ doc: "", extensions: this.paneExtensions(pane) }) });
     pane.sticky.attach(pane.view);
     pane.sticky.setEnabled(this.settings.stickyScroll);
     pane.view.scrollDOM.addEventListener("scroll", () => { pane.sticky.update(); if (pane === this.pane) this.minimap.scheduleSync(); });
-    pane.view.dom.addEventListener("focusin", () => this.activatePane(pane));
+    for (const area of [pane.view.dom, notebookEl]) area.addEventListener("focusin", () => this.activatePane(pane));
     close.addEventListener("click", () => this.closePane(pane));
     return pane;
   }
@@ -311,16 +330,7 @@ class EditorApp {
       signatureHelpExtension(this.lsp),
       this.enterKeymapCompartment.of(this.enterKeymapExtension()),
       this.commentCompartment.of(this.commentExtensions()),
-      keymap.of([
-        { key: "Mod-Shift-k", run: deleteLine },
-        { key: "Alt-ArrowUp", run: moveLineUp },
-        { key: "Alt-ArrowDown", run: moveLineDown },
-        { key: "Shift-Alt-ArrowDown", run: copyLineDown },
-        { key: "Mod-l", run: selectLine },
-        { key: "Mod-Alt-ArrowUp", run: addCursorAbove },
-        { key: "Mod-Alt-ArrowDown", run: addCursorBelow },
-        ...BASE_DEFAULT_KEYMAP, ...historyKeymap, ...searchKeymap, indentWithTab,
-      ]),
+      keymap.of([...EDITING_KEYMAP, ...searchKeymap]),
       EditorView.clickAddsSelectionRange.of((e) => e.altKey),
       EditorView.lineWrapping, this.themeCompartment.of(this.editorThemeExtension()), EditorView.updateListener.of((update) => this.onPaneUpdate(pane, update)),
     ];
@@ -329,7 +339,7 @@ class EditorApp {
   private onPaneUpdate(pane: Pane, update: ViewUpdate): void {
     if (update.docChanged) {
       const file = this.openFiles.find((f) => f.path === pane.path);
-      if (file) file.content = update.state.doc.toString();
+      if (file && !this.isNotebook(file)) file.content = update.state.doc.toString();
       const twin = this.twinOf(pane);
       for (const tr of update.transactions) {
         if (!twin || !tr.docChanged || tr.annotation(localChange)) continue;
@@ -381,7 +391,7 @@ class EditorApp {
     if (other) { this.closePane(other); return; }
     const active = this.getActiveFile();
     if (!active) { this.setStatus("Abre un archivo para dividir el editor"); return; }
-    active.scrollTop = this.view.scrollDOM.scrollTop;
+    active.scrollTop = this.scrollerOf(this.pane).scrollTop;
     this.splitWith(active).view.focus();
   }
 
@@ -427,13 +437,14 @@ class EditorApp {
   private closePane(pane: Pane): void {
     if (this.panes.length < 2) return;
     const file = this.openFiles.find((f) => f.path === pane.path);
-    if (file) file.scrollTop = pane.view.scrollDOM.scrollTop;
+    if (file) file.scrollTop = this.scrollerOf(pane).scrollTop;
     this.panes = this.panes.filter((other) => other !== pane);
     const rest = this.panes[0]!;
     if (pane === this.pane) { this.setActivePane(rest); this.showActiveFile(); }
     pane.view.destroy();
     pane.el.remove();
     rest.el.style.flexGrow = "";
+    if (file && rest.path === file.path && this.isNotebook(file)) void this.mountNotebook(rest, file);
     const panesEl = this.mustGet<HTMLElement>("#editor-panes");
     panesEl.querySelector(".pane-divider")!.remove();
     panesEl.classList.remove("is-split");
@@ -491,8 +502,104 @@ class EditorApp {
   private renderEmptyEditorState(): void {
     this.fileNameEl.textContent = "Sin archivo";
     this.editorMetaEl.textContent = "UTF-8";
+    this.showPaneKind(this.pane, false);
+    this.showStartScreen(true);
     this.view.dispatch({ changes: { from: 0, to: this.view.state.doc.length, insert: "" }, selection: { anchor: 0 }, effects: setBreakpoints.of([]), annotations: localChange.of(true) });
     this.syncDirty();
+  }
+
+  private showStartScreen(visible: boolean): void {
+    this.mustGet<HTMLElement>("#start-screen").classList.toggle("hidden", !visible);
+    this.mustGet<HTMLElement>("#start-title").textContent = this.workspaceRoot ? "Elige un archivo para empezar" : "Abre una carpeta para empezar";
+    this.mustGet<HTMLElement>("#btn-start-file").classList.toggle("hidden", !this.workspaceRoot);
+  }
+
+  // -------------------------
+  // Cuadernos de Jupyter
+  // -------------------------
+
+  private isNotebook(file: OpenFile): boolean {
+    return runKind(file.path) === "notebook" && !file.asText;
+  }
+
+  private activeNotebook(): NotebookView | null {
+    const active = this.getActiveFile();
+    return (active && this.notebooks.get(active)) ?? null;
+  }
+
+  private showPaneKind(pane: Pane, notebook: boolean): void {
+    pane.el.classList.toggle("is-notebook", notebook);
+    if (!notebook) pane.notebookEl.replaceChildren();
+    if (pane === this.pane) this.mustGet<HTMLElement>("#minimap").classList.toggle("is-empty", notebook);
+  }
+
+  private scrollerOf(pane: Pane): HTMLElement {
+    return pane.notebookEl.querySelector<HTMLElement>(".notebook") ?? pane.view.scrollDOM;
+  }
+
+  private async mountNotebook(pane: Pane, file: OpenFile): Promise<void> {
+    try {
+      const { NotebookView } = await import("./editor/notebook");
+      const notebook = this.notebooks.get(file) ?? await NotebookView.create(file.content, {
+        path: () => file.path,
+        root: () => this.workspaceRoot,
+        extensions: (completion) => this.cellExtensions(completion),
+        onChange: (content) => {
+          file.content = content;
+          this.syncDirty();
+          this.scheduleAutoSave();
+        },
+        setStatus: (message) => this.setStatus(message),
+      });
+      if (!this.openFiles.includes(file)) { notebook.dispose(); return; }
+      if (this.notebooks.has(file) && this.notebooks.get(file) !== notebook) notebook.dispose();
+      else this.notebooks.set(file, notebook);
+      if (pane.path !== file.path || !this.panes.includes(pane)) return;
+      // Las celdas y Python son únicos: el cuaderno solo puede estar en un editor.
+      const other = this.panes.find((p) => p !== pane && p.path === file.path);
+      const { el } = this.notebooks.get(file)!;
+      pane.notebookEl.replaceChildren(el);
+      if (other) this.showNotebookElsewhere(other, file);
+      el.scrollTop = file.scrollTop;
+      if (pane === this.pane) this.notebooks.get(file)!.focus();
+    } catch (err) {
+      if (!this.openFiles.includes(file)) return;
+      file.asText = true;
+      this.setStatus(`Se abre como texto: ${err instanceof Error ? err.message : String(err)}`);
+      for (const other of this.panes) if (other.path === file.path) this.showInPane(other, file);
+      if (this.getActiveFile() === file) this.showActiveFile();
+    }
+  }
+
+  private showNotebookElsewhere(pane: Pane, file: OpenFile): void {
+    const note = document.createElement("div");
+    note.className = "notebook-elsewhere";
+    const bring = document.createElement("button");
+    bring.type = "button";
+    bring.className = "btn btn-small";
+    bring.textContent = "Mostrar aquí";
+    bring.addEventListener("click", () => void this.mountNotebook(pane, file));
+    note.append("Este cuaderno está abierto en el otro editor", bring);
+    pane.notebookEl.replaceChildren(note);
+  }
+
+  private closeNotebook(file: OpenFile): void {
+    this.notebooks.get(file)?.dispose();
+    this.notebooks.delete(file);
+  }
+
+  /** Pasa a los archivos lo último que se escribió en las celdas. */
+  private flushNotebooks(): void {
+    for (const notebook of this.notebooks.values()) notebook.flush();
+  }
+
+  private cellExtensions(completion: CompletionSource): Extension {
+    return [
+      CELL_THEME, this.editorThemeExtension(), EditorView.lineWrapping, drawSelection(), history(),
+      this.indentExtensions(), indentOnInput(), this.bracketMatchingExtensions(), this.bracketExtensions(),
+      autocompletion({ override: [completion] }), keymap.of([{ key: "Tab", run: acceptCompletion }]),
+      this.highlightExtension(), this.enterKeymapExtension(), this.commentExtensions(), Prec.low(keymap.of(EDITING_KEYMAP)),
+    ];
   }
 
   private openNewItemDialog(kind: "folder" | "file", parent?: string): void {
@@ -510,7 +617,7 @@ class EditorApp {
 
     title.textContent = kind === "folder" ? "Nueva carpeta" : "Nuevo archivo";
     this.mustGet<HTMLElement>("#new-item-icon").replaceChildren(icon(kind === "folder" ? "folder" : "file"));
-    input.placeholder = kind === "folder" ? "Nombre de la carpeta" : "Nombre (ej. main.cpp)";
+    input.placeholder = kind === "folder" ? "Nombre de la carpeta" : "Nombre, por ejemplo main.py";
     input.value = "";
     hint.classList.remove("error");
     hint.textContent = `Se creará en: ${root}`;
@@ -650,10 +757,15 @@ class EditorApp {
         close();
 
         // Actualiza las tabs abiertas (y las hijas si se renombró una carpeta).
+        const reopened: OpenFile[] = [];
         for (const file of this.openFiles) {
           if (file.path === target.path || (target.is_dir && file.path.startsWith(target.path + "/"))) {
+            const wasNotebook = this.isNotebook(file);
+            this.notebooks.get(file)?.flush();
             file.path = newPath + file.path.slice(target.path.length);
             file.name = basename(file.path);
+            file.asText = false;
+            if (this.isNotebook(file) !== wasNotebook) { this.closeNotebook(file); reopened.push(file); }
           }
         }
         for (const pane of this.panes) {
@@ -661,21 +773,13 @@ class EditorApp {
           pane.path = newPath + pane.path.slice(target.path.length);
           pane.title.textContent = basename(pane.path);
           pane.title.title = pane.path;
+          const file = reopened.find((f) => f.path === pane.path);
+          if (file) this.showInPane(pane, file); else void this.loadLanguage(pane.path);
         }
 
         await this.renderFileTree();
         this.renderTabs();
-        const current = this.getActiveFile();
-        if (current) {
-          this.fileNameEl.textContent = current.name;
-          this.editorMetaEl.textContent = `UTF-8 · ${languageNameForPath(current.path)}`;
-          const ext = extname(current.path);
-          if ([".c", ".h", ".cpp", ".cc", ".cxx", ".hpp", ".hh", ".hxx"].includes(ext)) {
-            void this.lsp.openDocument(current.path, this.view.state.doc.toString());
-          } else {
-            void this.lsp.closeDocument();
-          }
-        }
+        this.showActiveFile();
         this.syncDirty();
         this.setStatus(`Renombrado: ${target.name} → ${name}`);
         this.view.focus();
@@ -732,8 +836,9 @@ class EditorApp {
     this.expandedDirs.add(folder);
     await this.renderFileTree();
     this.setStatus(`Carpeta abierta: ${folder}`);
-    // start LSP with root
-    void this.lsp.start(folder);
+    this.lsp.setRoot(folder);
+    const active = this.getActiveFile();
+    if (active) void this.lsp.openDocument(active.path); else this.showStartScreen(true);
   }
 
   /** Detecta CMakeLists.txt, compile_commands.json, Makefile, .clangd y .clang-format. */
@@ -759,6 +864,9 @@ class EditorApp {
     const cmake = await cmakeStatus(root);
     if (this.workspaceRoot !== root) return;
     this.syncTaskInputsFromSettings();
+    const cpp = this.projectConfiguration !== null || entries.length > 0 || await this.hasCppFiles(root);
+    if (this.workspaceRoot !== root) return;
+    this.mustGet<HTMLElement>("#project-section").classList.toggle("hidden", !cpp);
     renderProjectConfig(
       this.projectConfigEl,
       entries,
@@ -775,6 +883,18 @@ class EditorApp {
       : "Sin .cpp-ide.json/.toml";
     this.configSummary = `Configuración: ${entries.length}/${PROJECT_CONFIG_KINDS.length} · ${summary}`;
     this.renderCommandsStatus();
+  }
+
+  private cppFolder: { root: string; found: boolean } | null = null;
+
+  /** Una carpeta vacía cuenta: puede ser el inicio de un proyecto. */
+  private async hasCppFiles(root: string): Promise<boolean> {
+    if (this.openFiles.some((file) => isCppPath(file.path) && file.path.startsWith(root))) return true;
+    if (this.cppFolder?.root !== root) {
+      const files = await listProjectFiles(root).catch(() => []);
+      this.cppFolder = { root, found: files.length === 0 || files.some(isCppPath) };
+    }
+    return this.cppFolder.found;
   }
 
   private async renderFileTree(): Promise<void> {
@@ -868,7 +988,7 @@ class EditorApp {
     const next = this.openFiles.find((f) => f.path === path);
     if (!next) return;
     const current = this.getActiveFile();
-    if (current) current.scrollTop = this.view.scrollDOM.scrollTop;
+    if (current) current.scrollTop = this.scrollerOf(this.pane).scrollTop;
     this.showInPane(this.pane, next);
     this.showActiveFile();
     this.view.focus();
@@ -879,8 +999,12 @@ class EditorApp {
     pane.path = file.path;
     pane.title.textContent = file.name;
     pane.title.title = file.path;
+    const notebook = this.isNotebook(file);
+    this.showPaneKind(pane, notebook);
+    this.showStartScreen(false);
+    if (notebook) void this.mountNotebook(pane, file);
     pane.view.dispatch({
-      changes: { from: 0, to: pane.view.state.doc.length, insert: file.content },
+      changes: { from: 0, to: pane.view.state.doc.length, insert: notebook ? "" : file.content },
       selection: { anchor: 0 },
       effects: setBreakpoints.of(this.breakpoints.get(file.path)),
       annotations: localChange.of(true),
@@ -893,13 +1017,13 @@ class EditorApp {
     void this.loadLanguage(file.path);
     // restore scroll after DOM update
     requestAnimationFrame(() => {
-      pane.view.scrollDOM.scrollTop = file.scrollTop;
+      this.scrollerOf(pane).scrollTop = file.scrollTop;
       pane.sticky.update();
       if (pane === this.pane) { this.minimap.render(); this.minimap.scheduleSync(); }
     });
   }
 
-  /** Actualiza todo lo que depende del archivo activo: título, pestañas, outline y clangd. */
+  /** Actualiza todo lo que depende del archivo activo: título, pestañas, símbolos y servidor de lenguaje. */
   private showActiveFile(): void {
     const next = this.getActiveFile();
     if (!next) return;
@@ -911,27 +1035,20 @@ class EditorApp {
     this.refreshFindMatches({ preserveActive: false, reveal: false });
     this.updateStatus();
     void this.refreshOutline();
-    // LSP open (only for C/C++/headers)
-    const ext = extname(next.path);
-    const lspLangs = [".c", ".h", ".cpp", ".cc", ".cxx", ".hpp", ".hh", ".hxx"];
-    if (lspLangs.includes(ext)) {
-      if (!this.lspStartedForRoot && this.workspaceRoot) {
-        this.lspStartedForRoot = true;
-        void this.lsp.start(this.workspaceRoot).then(() => this.lsp.openDocument(next.path, next.content));
-      } else {
-        void this.lsp.openDocument(next.path, next.content);
-      }
-    } else {
-      void this.lsp.closeDocument();
-    }
+    this.mustGet<HTMLElement>("#minimap").classList.toggle("is-empty", this.isNotebook(next));
+    const kind = runKind(next.path);
+    this.mustGet<HTMLElement>("#build-panel").classList.toggle("is-file", kind !== null);
+    this.mustGet<HTMLElement>("#btn-run").title = kind === "script" ? `Ejecutar ${next.name} (F5)`
+      : kind === "page" ? `Abrir ${next.name} en el navegador (F5)`
+      : kind === "notebook" ? "Ejecutar todas las celdas (F5)" : "Compilar y ejecutar";
+    void this.lsp.openDocument(next.path);
     this.scheduleInlayHints(700);
   }
-
-  private lspStartedForRoot = false;
 
   private async closeFile(path: string, discardChanges = false): Promise<void> {
     const file = this.openFiles.find((f) => f.path === path);
     if (!file) return;
+    this.notebooks.get(file)?.flush();
     if (!discardChanges && file.content !== file.savedContent) {
       const ok = await confirm(`"${file.name}" tiene cambios sin guardar. ¿Cerrar de todos modos?`);
       if (!ok) return;
@@ -939,6 +1056,7 @@ class EditorApp {
     const idx = this.openFiles.indexOf(file);
     if (idx === -1) return;
     this.openFiles.splice(idx, 1);
+    this.closeNotebook(file);
     const next = this.openFiles[idx] ?? this.openFiles[idx - 1] ?? null;
     if (!next) {
       const other = this.panes.find((pane) => pane !== this.pane);
@@ -962,6 +1080,14 @@ class EditorApp {
       tab.className = `tab ${file.path === this.activePath ? "active" : ""}`;
       tab.title = file.path;
 
+      const badge = fileIcon(file.path);
+      if (badge) {
+        const kind = document.createElement("span");
+        kind.className = `file-badge ${badge.className}`;
+        kind.setAttribute("aria-hidden", "true");
+        kind.textContent = badge.label;
+        tab.append(kind);
+      }
       const label = document.createElement("span");
       label.className = "tab-label";
       label.textContent = file.name;
@@ -989,7 +1115,7 @@ class EditorApp {
   private async saveActiveFile(): Promise<void> {
     const active = this.getActiveFile();
     if (!active) { this.setStatus("No hay archivo activo para guardar"); return; }
-    active.content = this.view.state.doc.toString();
+    if (this.isNotebook(active)) this.notebooks.get(active)?.flush(); else active.content = this.view.state.doc.toString();
     const content = active.content;
     try {
       await writeFile(active.path, content);
@@ -1012,6 +1138,7 @@ class EditorApp {
   }
 
   private async autoSave(): Promise<void> {
+    this.flushNotebooks();
     for (const file of this.openFiles.filter((f) => f.content !== f.savedContent)) {
       const content = file.content;
       try {
@@ -1031,11 +1158,13 @@ class EditorApp {
   }
 
   private unsavedFiles(): string[] {
+    this.flushNotebooks();
     return this.openFiles.filter((f) => f.content !== f.savedContent).map((f) => f.name);
   }
 
   /** Relee los archivos abiertos que cambiaron fuera del editor, sin tocar los que tienen cambios sin guardar. */
   private async syncOpenFilesFromDisk(): Promise<void> {
+    this.flushNotebooks();
     for (const file of [...this.openFiles]) {
       let disk: string;
       try {
@@ -1048,11 +1177,13 @@ class EditorApp {
         if (disk !== file.content) this.setStatus(`"${file.name}" cambió en disco y tiene cambios sin guardar`);
         continue;
       }
+      const notebook = this.notebooks.get(file);
+      try { notebook?.setContent(disk); } catch { continue; }
       const previous = file.content;
       file.content = disk;
       file.savedContent = disk;
       const pane = this.paneFor(file.path);
-      if (!pane) continue;
+      if (!pane || notebook) continue;
       // Solo se reemplaza el tramo distinto para conservar cursor y desplazamiento.
       let from = 0;
       while (from < previous.length && from < disk.length && previous[from] === disk[from]) from++;
@@ -1081,15 +1212,15 @@ class EditorApp {
     }
     try {
       const content = await readFile(active.path);
+      const notebook = this.notebooks.get(active);
+      notebook?.setContent(content);
       active.content = content;
       active.savedContent = content;
-      this.view.dispatch({ changes: { from: 0, to: this.view.state.doc.length, insert: content }, selection: { anchor: 0 } });
+      if (!notebook) this.view.dispatch({ changes: { from: 0, to: this.view.state.doc.length, insert: content }, selection: { anchor: 0 } });
       this.syncDirty();
       this.renderTabs();
       this.minimap.render();
-      this.lsp.scheduleChange(content);
-      // force push
-      void this.lsp.openDocument(active.path, content);
+      void this.lsp.openDocument(active.path);
       void this.refreshOutline();
       this.scheduleInlayHints(700);
       this.setStatus(`Recargado: ${active.name}`);
@@ -1143,7 +1274,8 @@ class EditorApp {
       { id: "lsp-code-actions", label: "Acciones rápidas / fixes", category: "LSP", shortcut: "Ctrl+.", run: () => void this.openCodeActions() },
       { id: "refresh-outline", label: "Actualizar símbolos", category: "LSP", run: () => { void this.refreshOutline().then(() => this.setStatus("Símbolos actualizados")); } },
 
-      { id: "task-default", label: "Ejecutar tarea por defecto", category: "Tareas", shortcut: "F5", run: () => void this.runDefaultTask() },
+      { id: "run-file", label: "Ejecutar", category: "Tareas", run: () => void this.run() },
+      { id: "task-default", label: "Ejecutar el archivo o la tarea por defecto", category: "Tareas", shortcut: "F5", run: () => void this.run(true) },
       { id: "task-configure", label: "Ejecutar tarea: Configure", category: "Tareas", run: () => void this.openBuildPanel("configure") },
       { id: "task-build", label: "Ejecutar tarea: Build", category: "Tareas", run: () => void this.openBuildPanel("build") },
       { id: "task-run", label: "Ejecutar tarea: Run", category: "Tareas", run: () => void this.openBuildPanel("run") },
@@ -1357,8 +1489,8 @@ class EditorApp {
   private indentExtensions(): Extension[] { return [EditorState.tabSize.of(this.settings.tabSize), indentUnit.of(this.indentString())]; }
   private bracketExtensions(): Extension[] { return this.settings.autoCloseBrackets ? [closeBrackets(), keymap.of(closeBracketsKeymap)] : []; }
   private bracketMatchingExtensions(): Extension[] { return this.settings.bracketMatching ? [bracketMatching()] : []; }
-  private runLineComment = (view: EditorView): boolean => { const handled = toggleLineComment({ state: view.state, dispatch: view.dispatch }); if (handled) this.setStatus("Comentario de línea alternado (//)"); return handled; };
-  private runBlockComment = (view: EditorView): boolean => { const handled = toggleBlockComment({ state: view.state, dispatch: view.dispatch }); if (handled) this.setStatus("Comentario de bloque alternado (/* */)"); return handled; };
+  private runLineComment = (view: EditorView): boolean => { const handled = toggleComment({ state: view.state, dispatch: view.dispatch }); if (handled) this.setStatus("Comentario alternado"); return handled; };
+  private runBlockComment = (view: EditorView): boolean => { const handled = toggleBlockComment({ state: view.state, dispatch: view.dispatch }); if (handled) this.setStatus("Comentario de bloque alternado"); return handled; };
   private commentExtensions(): Extension[] {
     if (!this.settings.quickComments) return [];
     return [keymap.of([{ key: "Mod-/", run: this.runLineComment }, { key: "Alt-A", mac: "Ctrl-A", run: this.runBlockComment }, { key: "Shift-Alt-a", mac: "Shift-Ctrl-a", run: this.runBlockComment }])];
@@ -1378,15 +1510,17 @@ class EditorApp {
     ];
   }
   private snippetsExtensions(): Extension[] {
-    const lspSource = (ctx: any) => this.lsp.completion(ctx);
-    const sources: any[] = [lspSource];
-    if (this.settings.snippets) sources.push((ctx: any) => (this.activePath && !isCppPath(this.activePath) ? null : cppSnippetSource(ctx)));
+    const isCpp = () => !this.activePath || isCppPath(this.activePath);
+    const sources: CompletionSource[] = [
+      async (ctx: CompletionContext) => (await this.lsp.completion(ctx)) ?? (isCpp() ? null : basicCompletion(ctx)),
+    ];
+    if (this.settings.snippets) sources.push((ctx) => (isCpp() ? cppSnippetSource(ctx) : null));
     return [autocompletion({ override: sources, activateOnTyping: true, icons: true }), keymap.of([{ key: "Tab", run: acceptCompletion }])];
   }
   private wordHighlightExtensions(): Extension[] { return this.settings.wordHighlight ? [wordHighlightExtension()] : []; }
   private inlayHintsExtensions(): Extension[] { return this.settings.inlayHints ? [inlayHintsField] : []; }
 
-  /** Pide a clangd las inlay hints y las pinta sobre el documento activo. */
+  /** Pide al servidor las inlay hints y las pinta sobre el documento activo. */
   private async refreshInlayHints(): Promise<void> {
     if (!this.settings.inlayHints || !this.lsp.isReady()) {
       if (this.view.state.field(inlayHintsField, false)) this.view.dispatch({ effects: clearInlayHints.of(undefined) });
@@ -1398,7 +1532,7 @@ class EditorApp {
     if (this.view.state.field(inlayHintsField, false)) this.view.dispatch({ effects: setInlayHints.of(hints) });
   }
 
-  /** Debounce para no saturar clangd mientras se escribe. */
+  /** Debounce para no saturar al servidor mientras se escribe. */
   private scheduleInlayHints(delay = 400): void {
     if (this.inlayHintTimer !== null) window.clearTimeout(this.inlayHintTimer);
     this.inlayHintTimer = window.setTimeout(() => {
@@ -1499,6 +1633,7 @@ class EditorApp {
       this.themeCompartment.reconfigure(this.editorThemeExtension()),
     ];
     for (const pane of this.panes) pane.view.dispatch({ effects });
+    for (const notebook of this.notebooks.values()) notebook.applySettings();
     this.syncSettingsControls(); saveSettings(this.settings); this.applyVisualSettings();
     this.scheduleInlayHints(150);
     if (status) this.setStatus(status);
@@ -1635,7 +1770,10 @@ class EditorApp {
     on("#btn-terminal-close", () => this.toggleTerminal());
     on("#btn-terminal-restart", () => void this.startTerminal());
     on("#btn-debug", () => void this.startDebugging());
-    on("#btn-run", () => void this.buildAndRun());
+    on("#btn-run", () => void this.run());
+    on("#btn-start-folder", () => void this.openFolder());
+    on("#btn-start-file", () => this.openNewItemDialog("file"));
+    on("#btn-start-project", () => this.openNewProjectDialog());
     on("#btn-debug-close", () => { this.mustGet<HTMLElement>("#debug-panel").classList.add("hidden"); this.view.focus(); });
     on("#btn-toggle-build", () => this.toggleBuildPanel());
     on("#btn-build-default", () => void this.runDefaultTask());
@@ -1726,7 +1864,7 @@ class EditorApp {
     if (modalOpen) return;
     if (event.key === "F6") { event.preventDefault(); void this.startDebugging(); return; }
     if (event.key === "F9") { event.preventDefault(); this.toggleBreakpoint(event.shiftKey); return; }
-    if (event.key === "F5") { event.preventDefault(); void this.runDefaultTask(); return; }
+    if (event.key === "F5") { event.preventDefault(); void this.run(true); return; }
     if (event.key === "F12") {
       event.preventDefault();
       if (event.shiftKey && (event.ctrlKey || event.metaKey)) void this.lspGoTo("declaration");
@@ -1814,7 +1952,7 @@ class EditorApp {
     const heading = this.mustGet<HTMLElement>("#lsp-results-title");
     const list = this.mustGet<HTMLElement>("#lsp-results-list");
     const count = this.mustGet<HTMLElement>("#lsp-results-count");
-    heading.textContent = title.toUpperCase();
+    heading.textContent = title;
     count.textContent = `${locations.length} resultados`;
     list.textContent = "";
     overlay.classList.remove("hidden");
@@ -2326,12 +2464,11 @@ class EditorApp {
 
   private async startDebugging(): Promise<void> {
     if (this.debug.isActive()) { this.showBottomPanel("#debug-panel"); return; }
+    if (this.activePath && runKind(this.activePath)) { this.setStatus("El depurador solo funciona con C y C++"); return; }
     const root = this.workspaceRoot;
     if (!root) { this.setStatus("Abre una carpeta para depurar"); return; }
     // Se compila lo que hay en disco: sin guardar, las líneas no coincidirían.
-    await this.autoSave();
-    const unsaved = this.unsavedFiles();
-    if (unsaved.length > 0) { this.setStatus(`Guarda antes de depurar: ${unsaved.join(", ")}`); return; }
+    if (!(await this.saveBefore("depurar"))) return;
     if (this.projectConfiguration?.profile.toLowerCase() === "release") {
       const ok = await confirm("El perfil activo es Release: sin símbolos de depuración, los breakpoints pueden no funcionar. ¿Depurar de todos modos?");
       if (!ok) return;
@@ -2378,25 +2515,31 @@ class EditorApp {
     if (!this.workspaceRoot) { this.setStatus("Abre una carpeta configurada para compilar"); return false; }
     if (this.taskRunning) { this.setStatus("Ya hay una tarea en ejecución"); this.showBuildPanel(); return false; }
     const root = this.workspaceRoot;
+    const args = task === "run" ? splitList(this.mustGet<HTMLInputElement>("#project-run-args").value) : [];
+    const ok = await this.showTask(task, this.taskLabel(task), () => runTask(root, task, args));
+    if (task === "configure" || task === "build") void this.refreshProjectConfig();
+    return ok;
+  }
+
+  /** Muestra en el panel de salida la tarea que lanza `start`. */
+  private async showTask(task: TaskId | "file", label: string, start: () => Promise<BuildResult>): Promise<boolean> {
     this.showBuildPanel();
     await this.ensureTaskListener();
     const output = this.mustGet<HTMLElement>("#build-output");
     const status = this.mustGet<HTMLElement>("#build-status");
-    const label = this.taskLabel(task);
     this.taskRunning = true;
     this.currentTask = task;
     this.taskStopping = false;
     this.taskOutputLength = 0;
     this.taskPartialLines = { stdout: "", stderr: "" };
-    this.setTaskControls(true, task === "run");
+    this.setTaskControls(true, task === "run" || task === "file");
     status.classList.remove("is-error", "is-match", "is-running");
     status.classList.add("is-running");
     status.textContent = `${label} en curso…`;
     output.textContent = "";
     this.problems.reset();
     this.renderProblems();
-    const args = task === "run" ? splitList(this.mustGet<HTMLInputElement>("#project-run-args").value) : [];
-    const result = await runTask(root, task, args);
+    const result = await start();
     this.currentTask = null;
     this.taskRunning = false;
     status.classList.remove("is-running");
@@ -2416,7 +2559,6 @@ class EditorApp {
     status.textContent = `${label}: ${outcome} · ${result.command}`;
     status.classList.add(result.ok ? "is-match" : "is-error");
     this.setStatus(`${label}: ${outcome}`);
-    if (task === "configure" || task === "build") void this.refreshProjectConfig();
     return result.ok;
   }
 
@@ -2485,7 +2627,7 @@ class EditorApp {
     this.taskOutputLength += event.text.length;
     const lines = (this.taskPartialLines[event.stream] + event.text).split("\n");
     // El prefijo [err] solo se muestra; no debe alterar el parseo del compilador.
-    const shown = event.stream === "stderr"
+    const shown = event.stream === "stderr" && event.task !== "file"
       ? (this.taskPartialLines.stderr ? "" : "[err] ") + event.text.replace(/\n(?!$)/g, "\n[err] ")
       : event.text;
     this.taskPartialLines[event.stream] = lines.pop() ?? "";
@@ -2596,6 +2738,38 @@ class EditorApp {
     }
   }
 
+  /** Guarda todo; devuelve si se puede seguir. */
+  private async saveBefore(action: string): Promise<boolean> {
+    await this.autoSave();
+    const unsaved = this.unsavedFiles();
+    if (unsaved.length > 0) this.setStatus(`Guarda antes de ${action}: ${unsaved.join(", ")}`);
+    return unsaved.length === 0;
+  }
+
+  /** Ejecuta el archivo activo según su tipo; en C/C++, el proyecto. */
+  private async run(defaultTask = false): Promise<void> {
+    const active = this.getActiveFile();
+    const kind = active && runKind(active.path);
+    if (!active || !kind) { await (defaultTask ? this.runDefaultTask() : this.buildAndRun()); return; }
+    if (kind === "notebook") {
+      const notebook = this.activeNotebook();
+      if (notebook) notebook.runAll(); else this.setStatus("Este cuaderno está abierto como texto");
+      return;
+    }
+    if (!(await this.saveBefore("ejecutar"))) return;
+    if (kind === "page") {
+      try {
+        await openUrl(await invoke<string>("preview_url", { root: this.workspaceRoot, path: active.path }));
+        this.setStatus(`${active.name} abierto en el navegador`);
+      } catch (err) {
+        this.setStatus(String(err));
+      }
+      return;
+    }
+    if (this.taskRunning) { this.setStatus("Ya hay una tarea en ejecución"); this.showBuildPanel(); return; }
+    await this.showTask("file", active.name, () => runFile(this.workspaceRoot, active.path));
+  }
+
   private async runDefaultTask(): Promise<void> {
     if (!this.workspaceRoot) { this.setStatus("Abre una carpeta configurada para ejecutar la tarea por defecto"); return; }
     const task = this.projectConfiguration?.tasks?.default_task ?? await loadDefaultTask(this.workspaceRoot);
@@ -2604,9 +2778,7 @@ class EditorApp {
 
   private async buildAndRun(): Promise<void> {
     if (!this.workspaceRoot) { this.setStatus("Abre una carpeta para ejecutar"); return; }
-    await this.autoSave();
-    const unsaved = this.unsavedFiles();
-    if (unsaved.length > 0) { this.setStatus(`Guarda antes de ejecutar: ${unsaved.join(", ")}`); return; }
+    if (!(await this.saveBefore("ejecutar"))) return;
     if (await this.executeTask("build")) await this.executeTask("run");
   }
 
@@ -2641,7 +2813,7 @@ class EditorApp {
   private async openCodeActions(): Promise<void> {
     const active = this.getActiveFile();
     if (!active) { this.setStatus("Abre un archivo para ver acciones rápidas"); return; }
-    if (!this.lsp.isReady()) { this.setStatus("clangd no está activo; no hay acciones rápidas"); return; }
+    if (!this.lsp.isReady()) { this.setStatus("Sin servidor de lenguaje para este archivo: no hay acciones rápidas"); return; }
 
     await this.lsp.flushChanges();
     const head = this.view.state.selection.main.head;
@@ -2652,7 +2824,7 @@ class EditorApp {
     );
 
     if (actions.length === 0) {
-      this.setStatus("No hay acciones rápidas en esta posición (clangd/clang-tidy)");
+      this.setStatus("No hay acciones rápidas en esta posición ");
       return;
     }
 
@@ -2731,7 +2903,7 @@ class EditorApp {
 
   private async formatDocument(): Promise<void> {
     if (!this.getActiveFile()) { this.setStatus("Abre un archivo para formatearlo"); return; }
-    if (!this.lsp.isReady() || !this.lsp.getUri()) { this.setStatus("clangd no está activo para este archivo; no se puede formatear"); return; }
+    if (!this.lsp.isReady() || !this.lsp.getUri()) { this.setStatus("Sin servidor de lenguaje para este archivo: no se puede formatear"); return; }
     await this.lsp.flushChanges();
     const doc = this.view.state.doc;
     try {
@@ -2802,7 +2974,7 @@ class EditorApp {
   private async openSymbolRenameDialog(): Promise<void> {
     const active = this.getActiveFile();
     if (!active) { this.setStatus("Abre un archivo para renombrar un símbolo"); return; }
-    if (!this.lsp.isReady()) { this.setStatus("clangd no está activo; no se puede renombrar símbolos"); return; }
+    if (!this.lsp.isReady()) { this.setStatus("Sin servidor de lenguaje para este archivo: no se pueden renombrar símbolos"); return; }
 
     await this.lsp.flushChanges();
     const head = this.view.state.selection.main.head;
@@ -2835,7 +3007,7 @@ class EditorApp {
       if (name === initial) { close(); this.view.focus(); return; }
       const edits = await this.lsp.renameSymbol(name, pos);
       if (edits.length === 0) {
-        hint.textContent = "clangd no devolvió cambios para este símbolo";
+        hint.textContent = "El servidor no devolvió cambios para este símbolo";
         hint.classList.add("error");
         input.focus();
         return;
@@ -2863,6 +3035,8 @@ class EditorApp {
   private setStatus(message: string): void { this.statusMessageEl.textContent = message; }
 
   private updateStatus(): void {
+    const active = this.getActiveFile();
+    if (!active || this.isNotebook(active)) { this.cursorPosEl.textContent = ""; this.renderCommandsStatus(); return; }
     const state = this.view.state; const main = state.selection.main; const line = state.doc.lineAt(main.head);
     this.cursorPosEl.textContent = `Ln ${line.number}, Col ${main.head - line.from + 1}`;
     this.renderCommandsStatus();
@@ -2880,6 +3054,7 @@ class EditorApp {
   // Find / Replace
   // -------------------------
   private openFindBar(showReplace: boolean): void {
+    if (this.activeNotebook()) { this.setStatus("En los cuadernos, busca con Ctrl+Shift+F en todo el proyecto"); return; }
     this.findBar.classList.remove("hidden");
     if (showReplace) this.replaceRow.classList.remove("hidden");
     const main = this.view.state.selection.main;

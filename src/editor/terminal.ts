@@ -1,7 +1,6 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
-import { FitAddon } from "@xterm/addon-fit";
-import { Terminal } from "@xterm/xterm";
-import "@xterm/xterm/css/xterm.css";
+import type { FitAddon } from "@xterm/addon-fit";
+import type { Terminal } from "@xterm/xterm";
 
 /** Abre el PTY con el tamaño dado y devuelve el id de su sesión. */
 export type OpenSession = (options: { cols: number; rows: number; onData: Channel<ArrayBuffer | null> }) => Promise<number>;
@@ -9,7 +8,8 @@ export type OpenSession = (options: { cols: number; rows: number; onData: Channe
 /** Emulador de terminal conectado a un PTY del backend. */
 export class TerminalPanel {
   private term: Terminal | null = null;
-  private fitAddon = new FitAddon();
+  private fitAddon: FitAddon | null = null;
+  private loading: Promise<Terminal> | null = null;
   private session: Promise<number> | null = null;
 
   constructor(
@@ -34,23 +34,23 @@ export class TerminalPanel {
 
   show(): void {
     this.panel.classList.remove("hidden");
-    if (!this.term) this.createTerminal();
-    this.fit();
+    void this.load().then(() => this.fit());
   }
 
   focus(): void {
-    this.term?.focus();
+    void this.load().then((term) => { if (this.isVisible()) term.focus(); });
   }
 
   write(text: string): void {
-    this.term?.write(text);
+    void this.loading?.then((term) => term.write(text));
   }
 
   /** Muestra el panel y conecta una sesión nueva en lugar de la anterior. */
   async start(open: OpenSession): Promise<number> {
-    this.send("terminal_close", {});
     this.show();
-    const term = this.term!;
+    const term = await this.load();
+    this.fit();
+    this.send("terminal_close", {});
     term.reset();
     const onData = new Channel<ArrayBuffer | null>();
     const session = open({ cols: term.cols, rows: term.rows, onData });
@@ -88,13 +88,22 @@ export class TerminalPanel {
     };
   }
 
-  private createTerminal(): Terminal {
+  /** El emulador se carga la primera vez que se abre una terminal. */
+  private load(): Promise<Terminal> {
+    return (this.loading ??= this.createTerminal());
+  }
+
+  private async createTerminal(): Promise<Terminal> {
+    const [{ Terminal }, { FitAddon }] = await Promise.all([
+      import("@xterm/xterm"), import("@xterm/addon-fit"), import("@xterm/xterm/css/xterm.css"),
+    ]);
     const term = new Terminal({
       fontFamily: '"JetBrains Mono", "Fira Code", ui-monospace, monospace',
       fontSize: 13,
       minimumContrastRatio: 4.5,
       theme: this.theme(),
     });
+    this.fitAddon = new FitAddon();
     term.loadAddon(this.fitAddon);
     term.open(this.host);
     term.onData((text) => this.send("terminal_input", { text }));
@@ -118,6 +127,6 @@ export class TerminalPanel {
   }
 
   private fit(): void {
-    if (this.term && this.isVisible()) this.fitAddon.fit();
+    if (this.term && this.isVisible()) this.fitAddon?.fit();
   }
 }

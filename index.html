@@ -53,6 +53,7 @@
             <div class="tree-empty">Abre una carpeta para ver archivos.</div>
           </div>
 
+          <div id="project-section">
           <div class="panel-header panel-header-secondary">
             <span class="panel-title">Configuración</span>
             <div class="panel-actions">
@@ -62,6 +63,7 @@
           </div>
           <div id="project-config" class="project-config">
             <div class="tree-empty">Abre una carpeta para detectar archivos de configuración.</div>
+          </div>
           </div>
 
           <div class="panel-header panel-header-secondary">
@@ -179,6 +181,24 @@
           <div class="editor-shell">
             <div class="editor-main">
               <div id="editor-panes" class="editor-panes"></div>
+              <section id="start-screen" class="start-screen" aria-labelledby="start-title">
+                <div class="start-content">
+                  <span class="seal seal-large" aria-hidden="true">龙</span>
+                  <h1 id="start-title">Abre una carpeta para empezar</h1>
+                  <p>C, C++, Python, cuadernos de Jupyter, HTML, CSS y JavaScript</p>
+                  <div class="start-actions">
+                    <button id="btn-start-folder" class="btn btn-primary" type="button" title="Abrir carpeta (Ctrl+O)" data-icon="folder-open">Abrir carpeta</button>
+                    <button id="btn-start-file" class="btn hidden" type="button" title="Nuevo archivo (Ctrl+Alt+N)" data-icon="file-plus">Nuevo archivo</button>
+                    <button id="btn-start-project" class="btn" type="button" title="Crear un proyecto C++ nuevo" data-icon="package-plus">Nuevo proyecto C++</button>
+                  </div>
+                  <dl class="start-keys">
+                    <div><dt>Abrir archivo por nombre</dt><dd><kbd>Ctrl</kbd> <kbd>P</kbd></dd></div>
+                    <div><dt>Buscar un comando</dt><dd><kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>P</kbd></dd></div>
+                    <div><dt>Ejecutar</dt><dd><kbd>F5</kbd></dd></div>
+                    <div><dt>Terminal</dt><dd><kbd>Ctrl</kbd> <kbd>J</kbd></dd></div>
+                  </dl>
+                </div>
+              </section>
               <div id="minimap" class="minimap hidden" aria-hidden="true">
                 <pre id="minimap-content" class="minimap-content"></pre>
                 <div id="minimap-viewport" class="minimap-viewport"></div>
@@ -190,17 +210,17 @@
               <div class="build-panel-left">
                 <span class="panel-title">Salida</span>
                 <span id="build-status" class="build-status">Sin ejecutar</span>
-                <span id="build-profile" class="profile-badge" title="Perfil activo">Debug</span>
-                <span id="problems-count" class="problems-count" title="Problemas detectados por GCC/Clang">0 problemas</span>
+                <span id="build-profile" class="project-only profile-badge" title="Perfil activo">Debug</span>
+                <span id="problems-count" class="problems-count" title="Errores y avisos de la última ejecución">0 problemas</span>
                 <button id="btn-problems-toggle" class="btn btn-small" title="Mostrar/Ocultar lista de problemas">Problemas</button>
               </div>
               <div class="build-panel-actions">
-                <button id="btn-build-default" class="btn btn-small btn-primary" title="Ejecutar tarea por defecto (F5)" data-icon="play"><span>Build</span></button>
-                <button id="btn-build-clean" class="btn btn-small" title="Limpiar artefactos">Limpiar</button>
-                <button id="btn-build-configure" class="btn btn-small" title="Ejecutar tarea configure">Configurar</button>
-                <button id="btn-build-test" class="btn btn-small" title="Ejecutar tests">Test</button>
-                <button id="btn-build-run" class="btn btn-small" title="Ejecutar tarea run">Run</button>
-                <button id="btn-build-compile" class="btn btn-small" title="Ejecutar tarea build">Build</button>
+                <button id="btn-build-default" class="project-only btn btn-small btn-primary" title="Ejecutar tarea por defecto (F5)" data-icon="play"><span>Build</span></button>
+                <button id="btn-build-clean" class="project-only btn btn-small" title="Limpiar artefactos">Limpiar</button>
+                <button id="btn-build-configure" class="project-only btn btn-small" title="Ejecutar tarea configure">Configurar</button>
+                <button id="btn-build-test" class="project-only btn btn-small" title="Ejecutar tests">Test</button>
+                <button id="btn-build-run" class="project-only btn btn-small" title="Ejecutar tarea run">Run</button>
+                <button id="btn-build-compile" class="project-only btn btn-small" title="Ejecutar tarea build">Build</button>
                 <button id="btn-build-stop" class="btn btn-small" title="Detener la tarea en curso" disabled data-icon="square">Detener</button>
                 <button id="btn-build-stop-clear" class="icon-btn" title="Limpiar salida" data-icon="eraser"></button>
                 <button id="btn-build-close" class="icon-btn" title="Ocultar panel" data-icon="x"></button>
@@ -280,12 +300,12 @@
 
       <footer class="statusbar">
         <div class="status-left">
-          <span id="lsp-info" class="status-pill" title="Estado del servidor LSP (clangd)">Iniciando clangd</span>
+          <span id="lsp-info" class="status-pill" title="Servidor de lenguaje"></span>
           <span id="status-message" class="status-message">Listo</span>
         </div>
         <div class="status-right">
-          <span id="diag-info" class="status-link" title="Diagnósticos de clangd">Sin problemas</span>
-          <span id="cursor-pos" class="status-link" title="Posición del cursor">Ln 1, Col 1</span>
+          <span id="diag-info" class="status-link" title="Problemas del archivo activo">Sin problemas</span>
+          <span id="cursor-pos" class="status-link" title="Posición del cursor"></span>
         </div>
       </footer>
 
@@ -381,7 +401,7 @@
             </label>
             <label class="settings-check">
               <input id="setting-inlay-hints" type="checkbox" checked />
-              <span><strong>Inlay hints (clangd)</strong><small>Muestra tipos inferidos y nombres de parámetros junto al código.</small></span>
+              <span><strong>Inlay hints</strong><small>Muestra tipos inferidos y nombres de parámetros junto al código.</small></span>
             </label>
             <label class="settings-check">
               <input id="setting-auto-save" type="checkbox" />
@@ -470,7 +490,7 @@
               <li><kbd>Ctrl</kbd>+<kbd>T</kbd> <span>Buscar símbolos (workspace)</span></li>
               <li><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>O</kbd> <span>Símbolos del documento</span></li>
               <li><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>R</kbd> <span>Renombrar símbolo (LSP)</span></li>
-              <li><kbd>Ctrl</kbd>+<kbd>.</kbd> <span>Acciones rápidas / fixes (clangd + clang-tidy)</span></li>
+              <li><kbd>Ctrl</kbd>+<kbd>.</kbd> <span>Acciones rápidas</span></li>
             </ul>
             <div class="commands-section-header">
               <span class="settings-title">Acciones del proyecto y del código</span>

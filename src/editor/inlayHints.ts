@@ -2,7 +2,7 @@ import { StateEffect, StateField } from "@codemirror/state";
 import { Decoration, EditorView, WidgetType, type DecorationSet } from "@codemirror/view";
 import type { LspInlayHint } from "./lsp";
 
-/** Reemplaza todas las pistas visuales del documento con las que devuelve clangd. */
+/** Reemplaza todas las pistas visuales del documento con las que devuelve el servidor. */
 export const setInlayHints = StateEffect.define<LspInlayHint[]>();
 export const clearInlayHints = StateEffect.define<void>();
 
@@ -40,7 +40,7 @@ class InlayHintWidget extends WidgetType {
     if (this.paddingLeft) el.classList.add("cm-inlay-pad-left");
     if (this.paddingRight) el.classList.add("cm-inlay-pad-right");
     el.textContent = this.label;
-    el.title = this.kind === 2 ? "Nombre del parámetro (clangd)" : "Tipo inferido (clangd)";
+    el.title = this.kind === 2 ? "Nombre del parámetro" : "Tipo inferido";
     return el;
   }
 
