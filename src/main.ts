@@ -22,7 +22,7 @@ import {
   loadDefaultTask, loadProjectSettings, newProject, reconfigureCmake, saveProjectSettings, splitList,
   type ConfigFormat, type ProfileId, type ProjectProfile, type ProjectSettings, type ProjectTargetKind,
 } from "./editor/projectSettings";
-import { onTaskOutput, runTask, type TaskId, type TaskOutputEvent } from "./editor/taskRunner";
+import { onTaskOutput, runTask, sendTaskInput, stopTask, type TaskId, type TaskOutputEvent } from "./editor/taskRunner";
 import { ProblemCollector, resolveProblemPath, type Problem } from "./editor/problemMatchers";
 import { renderOutline, renderSymbolSearchResults, type SymbolTarget } from "./editor/symbols";
 import { basename, createFile, createFolder, dirname, extname, fileIcon, isTextLike, languageNameForPath, listDir, pathFromUri, pickFolder, readFile, removePath, renamePath, writeFile, type FsEntry } from "./editor/workspace";
@@ -125,6 +125,10 @@ class EditorApp {
   private taskUnlisten: (() => void) | null = null;
   private currentTask: TaskId | null = null;
   private taskRunning = false;
+  private taskStopping = false;
+  private taskOutputLength = 0;
+  /** Última línea aún incompleta de cada flujo, pendiente de analizar. */
+  private taskPartialLines = { stdout: "", stderr: "" };
   private problems = new ProblemCollector();
   private problemsVisible = false;
 
@@ -671,12 +675,12 @@ class EditorApp {
       const ok = await confirm(`"${file.name}" tiene cambios sin guardar. ¿Cerrar de todos modos?`);
       if (!ok) return;
     }
+    const idx = this.openFiles.indexOf(file);
+    if (idx === -1) return;
     const wasActive = this.activePath === path;
     this.openFiles.splice(idx, 1);
     if (wasActive) {
       const next = this.openFiles[idx] ?? this.openFiles[idx - 1] ?? null;
-    const idx = this.openFiles.indexOf(file);
-    if (idx === -1) return;
       this.activePath = null;
       if (next) this.switchToFile(next.path);
       else {
@@ -801,6 +805,7 @@ class EditorApp {
       { id: "task-build", label: "Ejecutar tarea: Build", category: "Tareas", run: () => void this.openBuildPanel("build") },
       { id: "task-run", label: "Ejecutar tarea: Run", category: "Tareas", run: () => void this.openBuildPanel("run") },
       { id: "task-test", label: "Ejecutar tarea: Test", category: "Tareas", run: () => void this.openBuildPanel("test") },
+      { id: "task-stop", label: "Detener tarea en curso", category: "Tareas", run: () => void this.stopCurrentTask() },
       { id: "task-clean", label: "Limpiar artefactos", category: "Tareas", run: () => void this.cleanWorkspace() },
       { id: "toggle-build-panel", label: "Mostrar / ocultar panel de salida", category: "Tareas", shortcut: "Ctrl+`", run: () => this.toggleBuildPanel() },
       { id: "project-config", label: "Configurar proyecto", category: "Proyecto", run: () => this.openProjectConfigDialog() },
@@ -1262,6 +1267,11 @@ class EditorApp {
     on("#btn-build-run", () => void this.executeTask("run"));
     on("#btn-build-test", () => void this.executeTask("test"));
     on("#btn-build-clean", () => void this.cleanWorkspace());
+    on("#btn-build-stop", () => void this.stopCurrentTask());
+    this.mustGet<HTMLInputElement>("#task-input").addEventListener("keydown", (e) => {
+      if (e.key === "Enter") { e.preventDefault(); void this.submitTaskInput(); }
+      else if (e.key.toLowerCase() === "d" && e.ctrlKey) { e.preventDefault(); void this.closeTaskInput(); }
+    });
     on("#btn-build-stop-clear", () => this.clearBuildOutput());
     on("#btn-build-close", () => this.hideBuildPanel());
     on("#btn-problems-toggle", () => this.toggleProblemsPanel());
@@ -1282,6 +1292,12 @@ class EditorApp {
     this.replaceInput.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); if (e.ctrlKey || e.metaKey) this.replaceAllMatches(); else this.replaceCurrentMatch(); } else if (e.key === "Escape") { e.preventDefault(); this.closeFindBar(); } });
 
     window.addEventListener("keydown", (e) => this.handleGlobalKeydown(e), true);
+    void getCurrentWindow().onCloseRequested(async (event) => {
+      const unsaved = this.openFiles.filter((f) => f.content !== f.savedContent).map((f) => f.name);
+      if (unsaved.length === 0) return;
+      const ok = await confirm(`Hay cambios sin guardar en: ${unsaved.join(", ")}. ¿Salir y perderlos?`);
+      if (!ok) event.preventDefault();
+    });
     this.view.scrollDOM.addEventListener("scroll", () => { this.stickyScroll.update(); this.minimap.scheduleSync(); });
 
     // LSP go-to-definition: Ctrl+Click (también abre el archivo destino si está en otro archivo)
@@ -1292,12 +1308,6 @@ class EditorApp {
       const line = this.view.state.doc.lineAt(pos);
       const ok = await this.lsp.goTo("definition", { line: line.number - 1, character: pos - line.from });
       if (ok) event.preventDefault();
-    void getCurrentWindow().onCloseRequested(async (event) => {
-      const unsaved = this.openFiles.filter((f) => f.content !== f.savedContent).map((f) => f.name);
-      if (unsaved.length === 0) return;
-      const ok = await confirm(`Hay cambios sin guardar en: ${unsaved.join(", ")}. ¿Salir y perderlos?`);
-      if (!ok) event.preventDefault();
-    });
     });
   }
 
@@ -1898,6 +1908,10 @@ class EditorApp {
     const label = this.taskLabel(task);
     this.taskRunning = true;
     this.currentTask = task;
+    this.taskStopping = false;
+    this.taskOutputLength = 0;
+    this.taskPartialLines = { stdout: "", stderr: "" };
+    this.setTaskControls(true, task === "run");
     status.classList.remove("is-error", "is-match", "is-running");
     status.classList.add("is-running");
     status.textContent = `${label} en curso…`;
@@ -1909,14 +1923,74 @@ class EditorApp {
     this.currentTask = null;
     this.taskRunning = false;
     status.classList.remove("is-running");
-    // Asegura parsear la salida completa aunque el streaming haya perdido líneas.
-    if (result.output) this.problems.parseText(result.output);
+    this.setTaskControls(false, false);
+    if (this.taskOutputLength < result.output.length) {
+      // El streaming no llegó completo (o la tarea no arrancó): se usa la salida final.
+      output.textContent = result.output;
+      this.problems.reset();
+      this.problems.parseText(result.output);
+    } else {
+      this.problems.add(this.taskPartialLines.stdout);
+      this.problems.add(this.taskPartialLines.stderr);
+      if (!output.textContent?.trim()) output.textContent = result.ok ? "OK" : "Error";
+    }
     this.renderProblems();
-    if (!output.textContent?.trim()) output.textContent = result.output || (result.ok ? "OK" : "Error");
-    status.textContent = `${label}: ${result.ok ? "correcto" : "falló"} · ${result.command}`;
+    const outcome = this.taskStopping ? "detenido" : result.ok ? "correcto" : "falló";
+    status.textContent = `${label}: ${outcome} · ${result.command}`;
     status.classList.add(result.ok ? "is-match" : "is-error");
-    this.setStatus(`${label}: ${result.ok ? "correcto" : "falló"}`);
+    this.setStatus(`${label}: ${outcome}`);
     if (task === "configure" || task === "build") void this.refreshProjectConfig();
+  }
+
+  private setTaskControls(running: boolean, interactive: boolean): void {
+    this.mustGet<HTMLButtonElement>("#btn-build-stop").disabled = !running;
+    this.mustGet<HTMLElement>("#task-input-row").classList.toggle("hidden", !interactive);
+    const input = this.mustGet<HTMLInputElement>("#task-input");
+    input.value = "";
+    input.disabled = !interactive;
+    if (interactive) input.focus();
+  }
+
+  private async stopCurrentTask(): Promise<void> {
+    if (!this.currentTask) { this.setStatus("No hay ninguna tarea en ejecución"); return; }
+    this.taskStopping = true;
+    this.mustGet<HTMLButtonElement>("#btn-build-stop").disabled = true;
+    this.setStatus("Deteniendo tarea…");
+    try {
+      await stopTask();
+    } catch (err) {
+      this.taskStopping = false;
+      this.mustGet<HTMLButtonElement>("#btn-build-stop").disabled = !this.currentTask;
+      this.setStatus(`No se pudo detener la tarea: ${String(err)}`);
+    }
+  }
+
+  private async submitTaskInput(): Promise<void> {
+    const input = this.mustGet<HTMLInputElement>("#task-input");
+    const text = `${input.value}\n`;
+    input.value = "";
+    this.appendTaskOutput(text);
+    try {
+      await sendTaskInput(text);
+    } catch (err) {
+      this.setStatus(`No se pudo enviar la entrada: ${String(err)}`);
+    }
+  }
+
+  private async closeTaskInput(): Promise<void> {
+    this.mustGet<HTMLInputElement>("#task-input").disabled = true;
+    try {
+      await sendTaskInput(null);
+      this.setStatus("Entrada del programa cerrada");
+    } catch (err) {
+      this.setStatus(`No se pudo cerrar la entrada: ${String(err)}`);
+    }
+  }
+
+  private appendTaskOutput(text: string): void {
+    const output = this.mustGet<HTMLElement>("#build-output");
+    output.append(text);
+    output.scrollTop = output.scrollHeight;
   }
 
   private taskLabel(task: TaskId): string {
@@ -1930,13 +2004,15 @@ class EditorApp {
 
   private onTaskOutputEvent(event: TaskOutputEvent): void {
     if (!this.currentTask || event.task !== this.currentTask) return;
-    const output = this.mustGet<HTMLElement>("#build-output");
-    const prefix = event.stream === "stderr" ? "[err] " : "";
-    const line = prefix + event.line;
-    output.textContent = output.textContent ? `${output.textContent}\n${line}` : line;
-    output.scrollTop = output.scrollHeight;
-    // El prefijo [err] no debe alterar el parseo del compilador.
-    const added = this.problems.add(event.line);
+    this.taskOutputLength += event.text.length;
+    const lines = (this.taskPartialLines[event.stream] + event.text).split("\n");
+    // El prefijo [err] solo se muestra; no debe alterar el parseo del compilador.
+    const shown = event.stream === "stderr"
+      ? (this.taskPartialLines.stderr ? "" : "[err] ") + event.text.replace(/\n(?!$)/g, "\n[err] ")
+      : event.text;
+    this.taskPartialLines[event.stream] = lines.pop() ?? "";
+    this.appendTaskOutput(shown);
+    const added = lines.flatMap((line) => this.problems.add(line));
     if (added.length > 0) this.renderProblems();
   }
 

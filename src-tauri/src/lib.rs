@@ -5,6 +5,8 @@ mod project_settings;
 mod task_runner;
 
 use lsp::LspState;
+use task_runner::TaskState;
+use tauri::Manager;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -12,6 +14,7 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .manage(LspState::new())
+        .manage(TaskState::default())
         .invoke_handler(tauri::generate_handler![
             fs::fs_read_file,
             fs::fs_write_file,
@@ -32,6 +35,8 @@ pub fn run() {
             project_settings::project_new,
             project_settings::project_default_task,
             task_runner::project_task_run,
+            task_runner::project_task_input,
+            task_runner::project_task_stop,
             lsp::lsp_start,
             lsp::lsp_stop,
             lsp::lsp_open,
@@ -51,6 +56,11 @@ pub fn run() {
             lsp::lsp_execute_command,
             lsp::lsp_inlay_hints
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while running tauri application")
+        .run(|app, event| {
+            if let tauri::RunEvent::Exit = event {
+                app.state::<TaskState>().kill();
+            }
+        });
 }

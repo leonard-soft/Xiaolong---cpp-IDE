@@ -546,7 +546,7 @@ pub fn project_run(root: String, args: Option<Vec<String>>, target_name: Option<
     run_command(cmd, label.trim().to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn project_clean(root: String) -> Result<BuildResult, String> {
     let root_path = Path::new(&root);
     let settings = effective_settings(&project_settings_load(root.clone())?.unwrap_or_default());

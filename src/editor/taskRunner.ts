@@ -7,7 +7,8 @@ export type { TaskId } from "./projectSettings";
 export type TaskOutputEvent = {
   task: string;
   stream: "stdout" | "stderr";
-  line: string;
+  /** Fragmento de salida tal cual llega; puede contener varias líneas o una a medias. */
+  text: string;
 };
 
 export async function runTask(
@@ -20,6 +21,15 @@ export async function runTask(
   } catch (err) {
     return { ok: false, command: task, output: String(err) };
   }
+}
+
+/** Envía texto a la entrada estándar de la tarea; `null` la cierra (EOF). */
+export async function sendTaskInput(text: string | null): Promise<void> {
+  await invoke("project_task_input", { text });
+}
+
+export async function stopTask(): Promise<void> {
+  await invoke("project_task_stop");
 }
 
 export async function onTaskOutput(handler: (event: TaskOutputEvent) => void): Promise<UnlistenFn> {

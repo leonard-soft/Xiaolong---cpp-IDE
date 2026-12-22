@@ -139,6 +139,7 @@
                 <button id="btn-build-test" class="btn btn-small" title="Ejecutar tests">Test</button>
                 <button id="btn-build-run" class="btn btn-small" title="Ejecutar tarea run">Run</button>
                 <button id="btn-build-compile" class="btn btn-small btn-primary" title="Ejecutar tarea build">Build</button>
+                <button id="btn-build-stop" class="btn btn-small" title="Detener la tarea en curso" disabled>■ Detener</button>
                 <button id="btn-build-stop-clear" class="icon-btn" title="Limpiar salida">⌫</button>
                 <button id="btn-build-close" class="icon-btn" title="Ocultar panel">×</button>
               </div>
@@ -148,6 +149,10 @@
               <div id="problems-panel" class="problems-panel hidden" aria-label="Problemas">
                 <div id="problems-list" class="problems-list"></div>
               </div>
+            </div>
+            <div id="task-input-row" class="task-input-row hidden">
+              <span aria-hidden="true">›</span>
+              <input id="task-input" class="settings-input" type="text" aria-label="Entrada del programa" placeholder="Entrada del programa (Enter envía, Ctrl+D cierra la entrada)" spellcheck="false" autocomplete="off" />
             </div>
           </section>
         </main>

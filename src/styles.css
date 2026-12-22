@@ -1796,6 +1796,15 @@ kbd {
   flex: 1;
   min-height: 0;
 }
+.task-input-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-top: 1px solid var(--border-soft);
+  color: var(--text-muted);
+}
+.task-input-row.hidden { display: none; }
 .problems-count {
   font-size: 11px;
   color: var(--text-dim);
