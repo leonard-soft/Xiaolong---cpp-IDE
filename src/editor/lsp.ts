@@ -229,8 +229,11 @@ export class LspClient {
     if (!this.started) return;
     const nextUri = pathToUri(path);
     if (this.uri && this.sameUri(this.uri, nextUri)) { await this.pushChange(text, true); return; }
-    if (this.uri) { try { await invoke("lsp_close", { uri: this.uri }); } catch { /* ignore */ } }
+    // Se cambia antes de esperar: los diagnósticos del documento anterior ya no son para esta vista.
+    const previous = this.uri;
     this.uri = nextUri;
+    if (previous) { try { await invoke("lsp_close", { uri: previous }); } catch { /* ignore */ } }
+    if (this.uri !== nextUri) return;
     this.version = 1;
     this.lastDiagnostics = [];
     if (this.view) this.view.dispatch({ effects: setDiagnosticsEffect.of([]) });
@@ -287,7 +290,8 @@ export class LspClient {
   }
 
   async hoverTooltip(view: EditorView, pos: number): Promise<Tooltip | null> {
-    if (!this.started || !this.ready || !this.uri) return null;
+    // clangd solo tiene abierto el documento del editor activo.
+    if (view !== this.view || !this.started || !this.ready || !this.uri) return null;
     const line = view.state.doc.lineAt(pos);
     const lineNum = line.number - 1;
     const character = pos - line.from;

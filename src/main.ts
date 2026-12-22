@@ -1,7 +1,7 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { confirm } from "@tauri-apps/plugin-dialog";
-import { Compartment, EditorState, type Extension, type StateEffect } from "@codemirror/state";
-import { EditorView, keymap, lineNumbers, highlightActiveLineGutter, highlightActiveLine, drawSelection, rectangularSelection, crosshairCursor } from "@codemirror/view";
+import { Annotation, Compartment, EditorState, Transaction, type Extension, type StateEffect } from "@codemirror/state";
+import { EditorView, keymap, lineNumbers, highlightActiveLineGutter, highlightActiveLine, drawSelection, rectangularSelection, crosshairCursor, type ViewUpdate } from "@codemirror/view";
 import { defaultKeymap, history, historyKeymap, indentWithTab, insertNewline, insertNewlineAndIndent, moveLineUp, moveLineDown, copyLineDown, deleteLine, toggleLineComment, toggleBlockComment, toggleComment, addCursorAbove, addCursorBelow, selectLine } from "@codemirror/commands";
 import { acceptCompletion, autocompletion, closeBrackets, closeBracketsKeymap } from "@codemirror/autocomplete";
 import { searchKeymap, highlightSelectionMatches } from "@codemirror/search";
@@ -26,7 +26,7 @@ import {
 import { onTaskOutput, runTask, sendTaskInput, stopTask, type TaskId, type TaskOutputEvent } from "./editor/taskRunner";
 import { ProblemCollector, resolveProblemPath, type Problem } from "./editor/problemMatchers";
 import { invoke } from "@tauri-apps/api/core";
-import { breakpointExtension, BreakpointStore, setBreakpoints, setStopLine, toggleBreakpointAtCursor } from "./editor/breakpoints";
+import { breakpointExtension, BreakpointStore, editConditionAtCursor, setBreakpoints, setStopLine, toggleBreakpointAtCursor } from "./editor/breakpoints";
 import { Debugger } from "./editor/debugger";
 import { GitPanel } from "./editor/gitPanel";
 import { GithubAccount } from "./editor/github";
@@ -49,6 +49,12 @@ type OpenFile = {
   scrollTop: number;
 };
 
+/** Cada uno de los editores visibles: uno, o dos con la vista dividida. */
+type Pane = { el: HTMLElement; title: HTMLElement; view: EditorView; path: string | null; sticky: StickyScroll };
+
+/** Cambio que no debe repetirse en el otro editor: ya viene de él o reemplaza el archivo mostrado. */
+const localChange = Annotation.define<boolean>();
+
 type PaletteCommand = {
   id: string;
   label: string;
@@ -58,7 +64,12 @@ type PaletteCommand = {
 };
 
 class EditorApp {
-  private view!: EditorView;
+  private panes: Pane[] = [];
+  /** Editor activo: el último que tuvo el foco. */
+  private pane!: Pane;
+  private get view(): EditorView { return this.pane?.view; }
+  private get activePath(): string | null { return this.pane?.path ?? null; }
+  private set activePath(path: string | null) { this.pane.path = path; }
   private cursorPosEl = this.mustGet<HTMLElement>("#cursor-pos");
   private statusMessageEl = this.mustGet<HTMLElement>("#status-message");
   private dirtyDotEl = this.mustGet<HTMLElement>("#dirty-dot");
@@ -128,14 +139,12 @@ class EditorApp {
   private findMatches: FindMatch[] = [];
   private activeMatchIndex = -1;
 
-  private stickyScroll: StickyScroll;
   private minimap: Minimap;
   private lsp: LspClient;
 
   // Workspace / tabs
   private workspaceRoot: string | null = null;
   private openFiles: OpenFile[] = [];
-  private activePath: string | null = null;
   private expandedDirs = new Set<string>();
   private outlineTimer: number | null = null;
   private symbolSearchRows: HTMLElement[] = [];
@@ -160,7 +169,6 @@ class EditorApp {
     this.applyUiSettings();
     this.syncSettingsControls();
     this.renderSnippetGrid();
-    this.stickyScroll = new StickyScroll(this.mustGet<HTMLElement>("#sticky-scroll"));
     this.minimap = new Minimap(this.mustGet<HTMLElement>("#minimap"));
     this.lsp = new LspClient();
     this.terminal = new TerminalPanel(
@@ -172,7 +180,7 @@ class EditorApp {
       setStatus: (message) => this.setStatus(message),
       showPanel: () => this.showBottomPanel("#debug-panel"),
       showLocation: (path, line) => this.showDebugLocation(path, line),
-      clearLocation: () => { this.debugLocation = null; if (this.view) this.markDebugLocation(); },
+      clearLocation: () => { this.debugLocation = null; this.markDebugLocation(); },
     });
     this.projectSearch = new ProjectSearch(
       this.mustGet<HTMLElement>("#project-search-overlay"),
@@ -205,75 +213,8 @@ class EditorApp {
       openFolder: (path) => this.openWorkspace(path),
     });
 
-    const host = this.mustGet<HTMLElement>("#editor-host");
-
-    const updateListener = EditorView.updateListener.of((update) => {
-      const foldChanged = update.startState.field(foldState, false) !== update.state.field(foldState, false);
-      if (update.docChanged || update.selectionSet || foldChanged) this.updateStatus();
-      if (update.docChanged) {
-        this.syncActiveContent();
-        this.refreshFindMatches({ preserveActive: true, reveal: false });
-        this.minimap.render();
-        this.lsp.scheduleChange(update.state.doc.toString());
-        this.scheduleInlayHints();
-        this.scheduleOutlineRefresh();
-        this.scheduleAutoSave();
-      }
-      if (update.geometryChanged || update.docChanged || update.viewportChanged) {
-        this.stickyScroll.update();
-        this.minimap.scheduleSync();
-      }
-      if (update.docChanged || update.selectionSet) this.syncDirty();
-    });
-
-    this.view = new EditorView({
-      state: EditorState.create({
-        doc: "",
-        extensions: [
-          breakpointExtension(
-            () => this.activePath !== null && isCppPath(this.activePath),
-            (lines, toggled) => {
-              if (!this.activePath) return;
-              this.breakpoints.set(this.activePath, lines);
-              if (toggled) void this.debug.syncBreakpoints(this.activePath);
-            },
-          ),
-          lineNumbers(), highlightActiveLineGutter(),
-          diagnosticsGutter,
-          this.foldingCompartment.of(this.foldingExtensions()),
-          drawSelection(), EditorState.allowMultipleSelections.of(true), rectangularSelection(), crosshairCursor(),
-          this.indentCompartment.of(this.indentExtensions()), indentOnInput(),
-          this.bracketMatchingCompartment.of(this.bracketMatchingExtensions()),
-          this.bracketCompartment.of(this.bracketExtensions()),
-          this.snippetsCompartment.of(this.snippetsExtensions()),
-          this.wordHighlightCompartment.of(this.wordHighlightExtensions()),
-          this.inlayHintsCompartment.of(this.inlayHintsExtensions()),
-          diagnosticsField, ...lspHoverExtension(this.lsp),
-          this.historyCompartment.of(history()), highlightActiveLine(), highlightSelectionMatches(),
-          this.languageCompartment.of(cpp()), this.highlightCompartment.of(this.highlightExtension()),
-          signatureHelpExtension(this.lsp),
-          this.enterKeymapCompartment.of(this.enterKeymapExtension()),
-          this.commentCompartment.of(this.commentExtensions()),
-          keymap.of([
-            { key: "Mod-Shift-k", run: deleteLine },
-            { key: "Alt-ArrowUp", run: moveLineUp },
-            { key: "Alt-ArrowDown", run: moveLineDown },
-            { key: "Shift-Alt-ArrowDown", run: copyLineDown },
-            { key: "Mod-l", run: selectLine },
-            { key: "Mod-Alt-ArrowUp", run: addCursorAbove },
-            { key: "Mod-Alt-ArrowDown", run: addCursorBelow },
-            ...BASE_DEFAULT_KEYMAP, ...historyKeymap, ...searchKeymap, indentWithTab,
-          ]),
-          EditorView.clickAddsSelectionRange.of((e) => e.altKey),
-          EditorView.lineWrapping, this.themeCompartment.of(this.editorThemeExtension()), updateListener,
-        ],
-      }),
-      parent: host,
-    });
-
-    this.stickyScroll.attach(this.view);
-    this.minimap.attach(this.view);
-    this.lsp.setView(this.view);
+    this.panes = [this.createPane()];
+    this.setActivePane(this.panes[0]!);
     this.lsp.onStatus = (msg) => {
       this.lspInfoEl.textContent = msg.includes("listo") || msg.includes("conectado") ? "LSP: clangd" : (msg.includes("no disponible") ? "LSP: off" : "LSP: …");
       this.lspInfoEl.title = msg;
@@ -303,6 +244,201 @@ class EditorApp {
     void this.restoreSession();
   }
 
+  // -------------------------
+  // Editores (vista dividida)
+  // -------------------------
+
+  private createPane(): Pane {
+    const el = document.createElement("div");
+    el.className = "editor-pane";
+    const header = document.createElement("div");
+    header.className = "pane-header";
+    const title = document.createElement("span");
+    title.className = "pane-title";
+    const close = document.createElement("button");
+    close.type = "button";
+    close.className = "tab-close";
+    close.textContent = "×";
+    close.title = "Cerrar este editor";
+    close.setAttribute("aria-label", close.title);
+    header.append(title, close);
+    const stickyEl = document.createElement("div");
+    stickyEl.className = "sticky-scroll hidden";
+    stickyEl.setAttribute("aria-hidden", "true");
+    const host = document.createElement("div");
+    host.className = "editor-host";
+    host.setAttribute("aria-label", "Editor de código");
+    el.append(header, stickyEl, host);
+    this.mustGet<HTMLElement>("#editor-panes").append(el);
+
+    const pane: Pane = { el, title, path: null, sticky: new StickyScroll(stickyEl), view: undefined! };
+    pane.view = new EditorView({ parent: host, state: EditorState.create({ doc: "", extensions: this.paneExtensions(pane) }) });
+    pane.sticky.attach(pane.view);
+    pane.sticky.setEnabled(this.settings.stickyScroll);
+    pane.view.scrollDOM.addEventListener("scroll", () => { pane.sticky.update(); if (pane === this.pane) this.minimap.scheduleSync(); });
+    pane.view.dom.addEventListener("focusin", () => this.activatePane(pane));
+    close.addEventListener("click", () => this.closePane(pane));
+    return pane;
+  }
+
+  private paneExtensions(pane: Pane): Extension {
+    return [
+      breakpointExtension(
+        () => pane.path !== null && isCppPath(pane.path),
+        (breakpoints, edited) => {
+          if (!pane.path) return;
+          this.breakpoints.set(pane.path, breakpoints);
+          if (!edited) return;
+          this.twinOf(pane)?.view.dispatch({ effects: setBreakpoints.of(breakpoints) });
+          void this.debug.syncBreakpoints(pane.path);
+        },
+      ),
+      lineNumbers(), highlightActiveLineGutter(),
+      diagnosticsGutter,
+      this.foldingCompartment.of(this.foldingExtensions()),
+      drawSelection(), EditorState.allowMultipleSelections.of(true), rectangularSelection(), crosshairCursor(),
+      this.indentCompartment.of(this.indentExtensions()), indentOnInput(),
+      this.bracketMatchingCompartment.of(this.bracketMatchingExtensions()),
+      this.bracketCompartment.of(this.bracketExtensions()),
+      this.snippetsCompartment.of(this.snippetsExtensions()),
+      this.wordHighlightCompartment.of(this.wordHighlightExtensions()),
+      this.inlayHintsCompartment.of(this.inlayHintsExtensions()),
+      diagnosticsField, ...lspHoverExtension(this.lsp),
+      this.historyCompartment.of(history()), highlightActiveLine(), highlightSelectionMatches(),
+      this.languageCompartment.of(cpp()), this.highlightCompartment.of(this.highlightExtension()),
+      signatureHelpExtension(this.lsp),
+      this.enterKeymapCompartment.of(this.enterKeymapExtension()),
+      this.commentCompartment.of(this.commentExtensions()),
+      keymap.of([
+        { key: "Mod-Shift-k", run: deleteLine },
+        { key: "Alt-ArrowUp", run: moveLineUp },
+        { key: "Alt-ArrowDown", run: moveLineDown },
+        { key: "Shift-Alt-ArrowDown", run: copyLineDown },
+        { key: "Mod-l", run: selectLine },
+        { key: "Mod-Alt-ArrowUp", run: addCursorAbove },
+        { key: "Mod-Alt-ArrowDown", run: addCursorBelow },
+        ...BASE_DEFAULT_KEYMAP, ...historyKeymap, ...searchKeymap, indentWithTab,
+      ]),
+      EditorView.clickAddsSelectionRange.of((e) => e.altKey),
+      EditorView.lineWrapping, this.themeCompartment.of(this.editorThemeExtension()), EditorView.updateListener.of((update) => this.onPaneUpdate(pane, update)),
+    ];
+  }
+
+  private onPaneUpdate(pane: Pane, update: ViewUpdate): void {
+    if (update.docChanged) {
+      const file = this.openFiles.find((f) => f.path === pane.path);
+      if (file) file.content = update.state.doc.toString();
+      const twin = this.twinOf(pane);
+      for (const tr of update.transactions) {
+        if (!twin || !tr.docChanged || tr.annotation(localChange)) continue;
+        twin.view.dispatch({ changes: tr.changes, annotations: [localChange.of(true), Transaction.addToHistory.of(false)] });
+      }
+    }
+    if (update.geometryChanged || update.docChanged || update.viewportChanged) pane.sticky.update();
+    if (pane !== this.pane) return;
+
+    const foldChanged = update.startState.field(foldState, false) !== update.state.field(foldState, false);
+    if (update.docChanged || update.selectionSet || foldChanged) this.updateStatus();
+    if (update.docChanged) {
+      this.refreshFindMatches({ preserveActive: true, reveal: false });
+      this.minimap.render();
+      this.lsp.scheduleChange(update.state.doc.toString());
+      this.scheduleInlayHints();
+      this.scheduleOutlineRefresh();
+      this.scheduleAutoSave();
+    }
+    if (update.geometryChanged || update.docChanged || update.viewportChanged) this.minimap.scheduleSync();
+    if (update.docChanged || update.selectionSet) this.syncDirty();
+  }
+
+  /** El otro editor, si muestra el mismo archivo que `pane`. */
+  private twinOf(pane: Pane): Pane | undefined {
+    return this.panes.find((other) => other !== pane && other.path !== null && other.path === pane.path);
+  }
+
+  /** Editor que muestra `path`; el activo tiene preferencia. */
+  private paneFor(path: string): Pane | undefined {
+    return this.activePath === path ? this.pane : this.panes.find((pane) => pane.path === path);
+  }
+
+  private setActivePane(pane: Pane): void {
+    this.pane = pane;
+    for (const other of this.panes) other.el.classList.toggle("active", other === pane);
+    this.lsp.setView(pane.view);
+    this.minimap.attach(pane.view);
+  }
+
+  private activatePane(pane: Pane): void {
+    if (pane === this.pane || !this.panes.includes(pane)) return;
+    this.setActivePane(pane);
+    this.showActiveFile();
+  }
+
+  private toggleSplit(): void {
+    const other = this.panes.find((pane) => pane !== this.pane);
+    if (other) { this.closePane(other); return; }
+    const active = this.getActiveFile();
+    if (!active) { this.setStatus("Abre un archivo para dividir el editor"); return; }
+    active.scrollTop = this.view.scrollDOM.scrollTop;
+    this.splitWith(active).view.focus();
+  }
+
+  private splitWith(file: OpenFile): Pane {
+    const panesEl = this.mustGet<HTMLElement>("#editor-panes");
+    panesEl.append(this.createDivider(panesEl));
+    const pane = this.createPane();
+    this.panes.push(pane);
+    panesEl.classList.add("is-split");
+    this.showInPane(pane, file);
+    return pane;
+  }
+
+  private createDivider(panesEl: HTMLElement): HTMLElement {
+    const divider = document.createElement("div");
+    divider.className = "pane-divider";
+    divider.tabIndex = 0;
+    divider.setAttribute("role", "separator");
+    divider.setAttribute("aria-orientation", "vertical");
+    divider.setAttribute("aria-label", "Ancho de los editores");
+    let share = 50;
+    const resize = (next: number) => {
+      share = Math.min(80, Math.max(20, next));
+      this.panes[0]!.el.style.flexGrow = String(share);
+      this.panes[1]!.el.style.flexGrow = String(100 - share);
+      divider.setAttribute("aria-valuenow", String(Math.round(share)));
+    };
+    divider.addEventListener("pointerdown", (e) => { e.preventDefault(); divider.setPointerCapture(e.pointerId); });
+    divider.addEventListener("pointermove", (e) => {
+      if (!divider.hasPointerCapture(e.pointerId)) return;
+      const box = panesEl.getBoundingClientRect();
+      resize(((e.clientX - box.left) / box.width) * 100);
+    });
+    divider.addEventListener("keydown", (e) => {
+      if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+      e.preventDefault();
+      resize(share + (e.key === "ArrowLeft" ? -5 : 5));
+    });
+    return divider;
+  }
+
+  /** Quita un editor de la vista dividida; su archivo sigue abierto en las pestañas. */
+  private closePane(pane: Pane): void {
+    if (this.panes.length < 2) return;
+    const file = this.openFiles.find((f) => f.path === pane.path);
+    if (file) file.scrollTop = pane.view.scrollDOM.scrollTop;
+    this.panes = this.panes.filter((other) => other !== pane);
+    const rest = this.panes[0]!;
+    if (pane === this.pane) { this.setActivePane(rest); this.showActiveFile(); }
+    pane.view.destroy();
+    pane.el.remove();
+    rest.el.style.flexGrow = "";
+    const panesEl = this.mustGet<HTMLElement>("#editor-panes");
+    panesEl.querySelector(".pane-divider")!.remove();
+    panesEl.classList.remove("is-split");
+    this.rememberSession();
+    rest.view.focus();
+  }
+
   private async restoreSession(): Promise<void> {
     const session = loadSession();
     if (session?.root) {
@@ -317,7 +453,11 @@ class EditorApp {
           } catch { /* el archivo ya no existe */ }
         }
         const active = this.openFiles.find((f) => f.path === session.active) ?? this.openFiles[0];
-        if (active && !this.activePath) this.switchToFile(active.path);
+        if (active && !this.activePath) {
+          this.switchToFile(active.path);
+          const split = this.openFiles.find((f) => f.path === session.split);
+          if (split) this.splitWith(split);
+        }
       } catch { /* la carpeta ya no existe */ }
     }
     this.sessionReady = true;
@@ -328,7 +468,7 @@ class EditorApp {
 
   private rememberSession(): void {
     if (!this.sessionReady) return;
-    saveSession({ root: this.workspaceRoot, files: this.openFiles.map((f) => f.path), active: this.activePath });
+    saveSession({ root: this.workspaceRoot, files: this.openFiles.map((f) => f.path), active: this.activePath, split: this.panes.find((pane) => pane !== this.pane)?.path ?? null });
   }
 
   private mustGet<T extends Element>(selector: string): T {
@@ -349,7 +489,7 @@ class EditorApp {
   private renderEmptyEditorState(): void {
     this.fileNameEl.textContent = "Sin archivo";
     this.editorMetaEl.textContent = "UTF-8";
-    this.view.dispatch({ changes: { from: 0, to: this.view.state.doc.length, insert: "" }, selection: { anchor: 0 }, effects: setBreakpoints.of([]) });
+    this.view.dispatch({ changes: { from: 0, to: this.view.state.doc.length, insert: "" }, selection: { anchor: 0 }, effects: setBreakpoints.of([]), annotations: localChange.of(true) });
     this.syncDirty();
   }
 
@@ -515,8 +655,11 @@ class EditorApp {
             file.name = basename(file.path);
           }
         }
-        if (this.activePath && (this.activePath === target.path || (target.is_dir && this.activePath.startsWith(target.path + "/")))) {
-          this.activePath = newPath + this.activePath.slice(target.path.length);
+        for (const pane of this.panes) {
+          if (!pane.path || (pane.path !== target.path && !(target.is_dir && pane.path.startsWith(target.path + "/")))) continue;
+          pane.path = newPath + pane.path.slice(target.path.length);
+          pane.title.textContent = basename(pane.path);
+          pane.title.title = pane.path;
         }
 
         await this.renderFileTree();
@@ -559,12 +702,9 @@ class EditorApp {
     const ok = await confirm(`¿Eliminar "${entry.name}"?${entry.is_dir ? " (carpeta completa)" : ""}`);
     if (!ok) return;
     try {
-      if (this.activePath && (this.activePath === entry.path || (entry.is_dir && this.activePath.startsWith(entry.path + "/")))) {
-        const open = this.openFiles.find((f) => f.path === this.activePath) ?? null;
-        if (open) await this.closeFile(open.path, true);
-        else { this.activePath = null; this.renderEmptyEditorState(); }
+      for (const file of [...this.openFiles]) {
+        if (file.path === entry.path || (entry.is_dir && file.path.startsWith(entry.path + "/"))) await this.closeFile(file.path, true);
       }
-      this.openFiles = this.openFiles.filter((f) => f.path !== entry.path && !(entry.is_dir && f.path.startsWith(entry.path + "/")));
       await removePath(entry.path);
       await this.renderFileTree();
       this.renderTabs();
@@ -724,27 +864,44 @@ class EditorApp {
   }
 
   private switchToFile(path: string): void {
-    // save current scroll/content
-    const current = this.getActiveFile();
-    if (current) {
-      current.content = this.view.state.doc.toString();
-      current.scrollTop = this.view.scrollDOM.scrollTop;
-    }
     const next = this.openFiles.find((f) => f.path === path);
     if (!next) return;
-    this.activePath = next.path;
-    this.view.dispatch({
-      changes: { from: 0, to: this.view.state.doc.length, insert: next.content },
+    const current = this.getActiveFile();
+    if (current) current.scrollTop = this.view.scrollDOM.scrollTop;
+    this.showInPane(this.pane, next);
+    this.showActiveFile();
+    this.view.focus();
+  }
+
+  /** Pone el contenido de `file` en un editor. */
+  private showInPane(pane: Pane, file: OpenFile): void {
+    pane.path = file.path;
+    pane.title.textContent = file.name;
+    pane.title.title = file.path;
+    pane.view.dispatch({
+      changes: { from: 0, to: pane.view.state.doc.length, insert: file.content },
       selection: { anchor: 0 },
-      effects: setBreakpoints.of(this.breakpoints.get(next.path)),
+      effects: setBreakpoints.of(this.breakpoints.get(file.path)),
+      annotations: localChange.of(true),
       scrollIntoView: false,
     });
     // El historial es del archivo anterior: deshacer mezclaría el contenido de ambos.
-    this.view.dispatch({ effects: this.historyCompartment.reconfigure([]) });
-    this.view.dispatch({ effects: this.historyCompartment.reconfigure(history()) });
+    pane.view.dispatch({ effects: this.historyCompartment.reconfigure([]) });
+    pane.view.dispatch({ effects: this.historyCompartment.reconfigure(history()) });
     this.markDebugLocation();
+    void this.loadLanguage(file.path);
     // restore scroll after DOM update
-    requestAnimationFrame(() => { this.view.scrollDOM.scrollTop = next.scrollTop; this.stickyScroll.update(); this.minimap.render(); this.minimap.scheduleSync(); });
+    requestAnimationFrame(() => {
+      pane.view.scrollDOM.scrollTop = file.scrollTop;
+      pane.sticky.update();
+      if (pane === this.pane) { this.minimap.render(); this.minimap.scheduleSync(); }
+    });
+  }
+
+  /** Actualiza todo lo que depende del archivo activo: título, pestañas, outline y clangd. */
+  private showActiveFile(): void {
+    const next = this.getActiveFile();
+    if (!next) return;
     this.fileNameEl.textContent = next.name;
     this.editorMetaEl.textContent = `UTF-8 · ${languageNameForPath(next.path)}`;
     this.renderTabs();
@@ -753,7 +910,6 @@ class EditorApp {
     this.refreshFindMatches({ preserveActive: false, reveal: false });
     this.updateStatus();
     void this.refreshOutline();
-    void this.loadLanguage(next.path);
     // LSP open (only for C/C++/headers)
     const ext = extname(next.path);
     const lspLangs = [".c", ".h", ".cpp", ".cc", ".cxx", ".hpp", ".hh", ".hxx"];
@@ -768,16 +924,9 @@ class EditorApp {
       void this.lsp.closeDocument();
     }
     this.scheduleInlayHints(700);
-    this.view.focus();
   }
 
   private lspStartedForRoot = false;
-
-  private syncActiveContent(): void {
-    const active = this.getActiveFile();
-    if (!active) return;
-    active.content = this.view.state.doc.toString();
-  }
 
   private async closeFile(path: string, discardChanges = false): Promise<void> {
     const file = this.openFiles.find((f) => f.path === path);
@@ -788,24 +937,20 @@ class EditorApp {
     }
     const idx = this.openFiles.indexOf(file);
     if (idx === -1) return;
-    const wasActive = this.activePath === path;
     this.openFiles.splice(idx, 1);
-    if (wasActive) {
-      const next = this.openFiles[idx] ?? this.openFiles[idx - 1] ?? null;
+    const next = this.openFiles[idx] ?? this.openFiles[idx - 1] ?? null;
+    if (!next) {
+      const other = this.panes.find((pane) => pane !== this.pane);
+      if (other) this.closePane(other);
       this.activePath = null;
-      if (next) this.switchToFile(next.path);
-      else {
-        this.view.dispatch({ changes: { from: 0, to: this.view.state.doc.length, insert: "" }, selection: { anchor: 0 }, effects: setBreakpoints.of([]) });
-        this.fileNameEl.textContent = "Sin archivo";
-        this.editorMetaEl.textContent = "UTF-8";
-        void this.lsp.closeDocument();
-        this.renderTabs();
-        void this.renderFileTree();
-        this.syncDirty();
-      }
-    } else {
-      this.renderTabs();
+      this.renderEmptyEditorState();
+      void this.lsp.closeDocument();
+      void this.renderFileTree();
+      return;
     }
+    const wasActive = this.activePath === path;
+    for (const pane of this.panes) if (pane.path === path) this.showInPane(pane, next);
+    if (wasActive) { this.showActiveFile(); this.view.focus(); } else this.renderTabs();
   }
 
   private renderTabs(): void {
@@ -902,13 +1047,14 @@ class EditorApp {
       const previous = file.content;
       file.content = disk;
       file.savedContent = disk;
-      if (this.activePath !== file.path) continue;
+      const pane = this.paneFor(file.path);
+      if (!pane) continue;
       // Solo se reemplaza el tramo distinto para conservar cursor y desplazamiento.
       let from = 0;
       while (from < previous.length && from < disk.length && previous[from] === disk[from]) from++;
       let end = 0;
       while (end < previous.length - from && end < disk.length - from && previous[previous.length - 1 - end] === disk[disk.length - 1 - end]) end++;
-      this.view.dispatch({ changes: { from, to: previous.length - end, insert: disk.slice(from, disk.length - end) } });
+      pane.view.dispatch({ changes: { from, to: previous.length - end, insert: disk.slice(from, disk.length - end) } });
       this.setStatus(`Actualizado desde disco: ${file.name}`);
     }
     this.syncDirty();
@@ -977,6 +1123,8 @@ class EditorApp {
       { id: "github-clone", label: "Clonar repositorio de GitHub", category: "Git", run: () => { this.showSidebar("git"); void this.github.clone(); } },
       { id: "debug-start", label: "Compilar y depurar", category: "Depurador", shortcut: "F6", run: () => void this.startDebugging() },
       { id: "debug-breakpoint", label: "Poner / quitar breakpoint", category: "Depurador", shortcut: "F9", run: () => this.toggleBreakpoint() },
+      { id: "debug-condition", label: "Condición del breakpoint", category: "Depurador", shortcut: "Shift+F9", run: () => this.toggleBreakpoint(true) },
+      { id: "split-editor", label: this.panes.length > 1 ? "Quitar la división del editor" : "Dividir el editor", category: "Vista", shortcut: "Ctrl+\\", run: () => this.toggleSplit() },
       { id: "debug-stop", label: "Detener la depuración", category: "Depurador", shortcut: "Shift+F5", run: () => void this.debug.stop() },
       { id: "toggle-terminal", label: "Mostrar / ocultar terminal", category: "Vista", shortcut: "Ctrl+J", run: () => this.toggleTerminal() },
       { id: "fold-all", label: "Plegar todo", category: "Editor", shortcut: "Ctrl+Alt+[", run: () => { foldAll(this.view); this.setStatus("Todos los bloques plegados"); } },
@@ -1286,7 +1434,7 @@ class EditorApp {
     } catch (err) {
       this.setStatus(`No se pudo cargar el resaltado: ${String(err)}`);
     }
-    if (this.activePath === path) this.view.dispatch({ effects: this.languageCompartment.reconfigure(extension) });
+    for (const pane of this.panes) if (pane.path === path) pane.view.dispatch({ effects: this.languageCompartment.reconfigure(extension) });
   }
 
   private editorThemeExtension(): Extension {
@@ -1354,7 +1502,7 @@ class EditorApp {
 
   private applySettings(status?: string): void {
     this.applyUiSettings();
-    this.view.dispatch({ effects: [
+    const effects = [
       this.highlightCompartment.reconfigure(this.highlightExtension()),
       this.indentCompartment.reconfigure(this.indentExtensions()),
       this.enterKeymapCompartment.reconfigure(this.enterKeymapExtension()),
@@ -1366,12 +1514,13 @@ class EditorApp {
       this.wordHighlightCompartment.reconfigure(this.wordHighlightExtensions()),
       this.inlayHintsCompartment.reconfigure(this.inlayHintsExtensions()),
       this.themeCompartment.reconfigure(this.editorThemeExtension()),
-    ] });
+    ];
+    for (const pane of this.panes) pane.view.dispatch({ effects });
     this.syncSettingsControls(); saveSettings(this.settings); this.applyVisualSettings();
     this.scheduleInlayHints(150);
     if (status) this.setStatus(status);
   }
-  private applyVisualSettings(): void { this.terminal.refreshTheme(); this.debug.console.refreshTheme(); this.stickyScroll.setEnabled(this.settings.stickyScroll); this.minimap.setEnabled(this.settings.minimap); }
+  private applyVisualSettings(): void { this.terminal.refreshTheme(); this.debug.console.refreshTheme(); for (const pane of this.panes) pane.sticky.setEnabled(this.settings.stickyScroll); this.minimap.setEnabled(this.settings.minimap); }
 
   /** Estado detallado del editor, ahora dentro del panel de Comandos. */
   private renderCommandsStatus(): void {
@@ -1543,7 +1692,6 @@ class EditorApp {
       const ok = await confirm(`Hay cambios sin guardar en: ${unsaved.join(", ")}. ¿Salir y perderlos?`);
       if (!ok) event.preventDefault();
     });
-    this.view.scrollDOM.addEventListener("scroll", () => { this.stickyScroll.update(); this.minimap.scheduleSync(); });
 
     // LSP go-to-definition: Ctrl+Click (también abre el archivo destino si está en otro archivo)
     this.view.dom.addEventListener("mousedown", async (event) => {
@@ -1593,7 +1741,7 @@ class EditorApp {
     });
     if (modalOpen) return;
     if (event.key === "F6") { event.preventDefault(); void this.startDebugging(); return; }
-    if (event.key === "F9") { event.preventDefault(); this.toggleBreakpoint(); return; }
+    if (event.key === "F9") { event.preventDefault(); this.toggleBreakpoint(event.shiftKey); return; }
     if (event.key === "F5") { event.preventDefault(); void this.runDefaultTask(); return; }
     if (event.key === "F12") {
       event.preventDefault();
@@ -1620,7 +1768,9 @@ class EditorApp {
     if (event.shiftKey && event.altKey && !mod && event.code === "KeyF") { event.preventDefault(); void this.formatDocument(); return; }
     if (!mod) return;
     const key = event.key.toLowerCase();
-    if (key === "f" && event.shiftKey) { event.preventDefault(); this.openProjectSearch(); }
+    if (key === "\\" && !event.altKey) { event.preventDefault(); this.toggleSplit(); }
+    else if ((key === "1" || key === "2") && !event.shiftKey && !event.altKey) { event.preventDefault(); this.panes[Number(key) - 1]?.view.focus(); }
+    else if (key === "f" && event.shiftKey) { event.preventDefault(); this.openProjectSearch(); }
     else if (key === "g" && event.shiftKey) { event.preventDefault(); event.stopPropagation(); this.showSidebar("git"); }
     else if (key === "p") { event.preventDefault(); void this.openQuickOpen(); }
     else if (key === "f") { event.preventDefault(); this.openFindBar(false); }
@@ -2153,9 +2303,9 @@ class EditorApp {
     }
   }
 
-  private toggleBreakpoint(): void {
+  private toggleBreakpoint(withCondition = false): void {
     if (!this.activePath || !isCppPath(this.activePath)) { this.setStatus("Abre un archivo C/C++ para poner breakpoints"); return; }
-    toggleBreakpointAtCursor(this.view);
+    if (withCondition) editConditionAtCursor(this.view); else toggleBreakpointAtCursor(this.view);
   }
 
   private showBottomPanel(selector: "#build-panel" | "#terminal-panel" | "#diff-panel" | "#debug-panel"): void {
@@ -2220,18 +2370,22 @@ class EditorApp {
   private showDebugLocation(path: string, line: number): void {
     this.debugLocation = { path, line };
     // Reabrir el archivo activo perdería el historial de deshacer en cada paso.
-    if (path === this.activePath) this.markDebugLocation(true);
+    const pane = this.paneFor(path);
+    if (pane) { this.activatePane(pane); this.markDebugLocation(true); }
     else void this.openFile(path, true).then(() => this.markDebugLocation(true));
   }
 
   private markDebugLocation(scroll = false): void {
     const location = this.debugLocation;
-    const here = location && location.path === this.activePath && location.line <= this.view.state.doc.lines ? location.line : null;
-    const effects: StateEffect<unknown>[] = [setStopLine.of(here)];
-    if (here === null || !scroll) { this.view.dispatch({ effects }); return; }
-    const anchor = this.view.state.doc.line(here).from;
-    effects.push(EditorView.scrollIntoView(anchor, { y: "center" }));
-    this.view.dispatch({ effects, selection: { anchor } });
+    for (const pane of this.panes) {
+      const { doc } = pane.view.state;
+      const here = location && location.path === pane.path && location.line <= doc.lines ? location.line : null;
+      const effects: StateEffect<unknown>[] = [setStopLine.of(here)];
+      if (here === null || !scroll || pane !== this.pane) { pane.view.dispatch({ effects }); continue; }
+      const anchor = doc.line(here).from;
+      effects.push(EditorView.scrollIntoView(anchor, { y: "center" }));
+      pane.view.dispatch({ effects, selection: { anchor } });
+    }
   }
 
   /** Devuelve si la tarea terminó bien. */
@@ -2643,9 +2797,7 @@ class EditorApp {
           open.content = updated;
           open.savedContent = updated;
         }
-        if (this.activePath === path) {
-          this.view.dispatch({ changes: [...replacements].sort((a, b) => a.from - b.from) });
-        }
+        this.paneFor(path)?.view.dispatch({ changes: [...replacements].sort((a, b) => a.from - b.from) });
         touched++;
       } catch (err) {
         this.setStatus(`No se pudieron aplicar cambios en ${basename(path)}: ${String(err)}`);

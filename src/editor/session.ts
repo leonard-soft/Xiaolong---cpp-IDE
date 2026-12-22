@@ -1,6 +1,6 @@
 const SESSION_STORAGE_KEY = "cpp-ide.session.v1";
 
-export type Session = { root: string | null; files: string[]; active: string | null };
+export type Session = { root: string | null; files: string[]; active: string | null; /** Archivo del segundo editor con la vista dividida. */ split: string | null };
 
 export function loadSession(): Session | null {
   try {
@@ -12,6 +12,7 @@ export function loadSession(): Session | null {
       root: typeof parsed.root === "string" ? parsed.root : null,
       files: Array.isArray(parsed.files) ? parsed.files.filter((f) => typeof f === "string") : [],
       active: typeof parsed.active === "string" ? parsed.active : null,
+      split: typeof parsed.split === "string" ? parsed.split : null,
     };
   } catch {
     return null;

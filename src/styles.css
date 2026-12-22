@@ -1187,10 +1187,28 @@ kbd {
   position: relative;
 }
 
-.editor-main .editor-host {
-  flex: 1;
-  min-width: 0;
+.editor-panes { flex: 1; min-width: 0; min-height: 0; display: flex; }
+.editor-pane { flex: 1 1 0; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.editor-pane .editor-host { flex: 1; height: auto; }
+.pane-header {
+  display: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 28px;
+  flex-shrink: 0;
+  padding: 0 4px 0 12px;
+  border-bottom: 1px solid var(--border-soft);
+  background: var(--bg-panel);
+  color: var(--text-muted);
+  font-size: 12px;
 }
+.is-split .pane-header { display: flex; }
+.editor-pane.active .pane-header { color: var(--text); box-shadow: inset 0 -2px 0 var(--accent); }
+.pane-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pane-divider { flex: 0 0 5px; cursor: col-resize; background: var(--border-soft); touch-action: none; }
+.pane-divider:hover,
+.pane-divider:focus-visible { background: var(--accent); outline: none; }
 
 /* ===== Minimap ===== */
 .minimap {
@@ -1964,6 +1982,11 @@ button.debug-variable:hover, .debug-frame:hover { background: var(--surface-hove
 .debug-panel button:focus-visible { outline: 2px solid var(--accent-bright); outline-offset: -2px; }
 .cm-breakpoint-gutter { min-width: 16px; cursor: pointer; }
 .cm-breakpoint { display: block; width: 10px; height: 10px; margin: 0.45em 0 0 4px; border-radius: 50%; background: #e0355f; }
+.cm-breakpoint.has-condition { background: transparent; border: 3px solid #e0355f; }
+.cm-tooltip.cm-condition { display: grid; gap: 6px; padding: 10px 12px; }
+.cm-condition label { display: grid; gap: 6px; color: var(--text); font-size: 12px; }
+.cm-condition input { width: 300px; max-width: 60vw; font-family: "JetBrains Mono", "Fira Code", ui-monospace, monospace; }
+.cm-condition span { color: var(--text-muted); font-size: 11px; }
 .cm-line.cm-stop-line { background: color-mix(in srgb, #d08a1f 30%, transparent); }
 .terminal-host {
   flex: 1;

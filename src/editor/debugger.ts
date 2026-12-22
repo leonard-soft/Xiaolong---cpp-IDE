@@ -126,7 +126,11 @@ export class Debugger {
       const launched = this.request("launch", { program, cwd: root, args });
       // Si launch falla antes de "initialized", el error debe salir por aquí.
       await Promise.race([ready, launched]);
-      for (const path of this.breakpoints.pathsUnder(root)) await this.syncBreakpoints(path);
+      for (const path of this.breakpoints.pathsUnder(root)) {
+        const problem = await this.syncBreakpoints(path);
+        // Con una condición rota GDB no pararía nunca, sin decir por qué.
+        if (problem) throw new Error(problem);
+      }
       await this.request("configurationDone");
       await launched;
       if ((this.state as State) === "starting") this.setState("running", `Ejecutando ${basename(program)}`);
@@ -188,20 +192,25 @@ export class Debugger {
     else await this.finish(`El programa terminó${this.exitCode === null ? "" : ` con código ${this.exitCode}`}`);
   }
 
-  /** Envía a GDB los breakpoints actuales de un archivo. */
-  async syncBreakpoints(path: string): Promise<void> {
-    if (!this.isActive() || this.session === null) return;
-    const lines = this.breakpoints.get(path);
+  /** Envía a GDB los breakpoints actuales de un archivo; devuelve el error de una condición no válida. */
+  async syncBreakpoints(path: string): Promise<string> {
+    if (!this.isActive() || this.session === null) return "";
+    const list = this.breakpoints.get(path);
+    let problem = "";
     const where = (line: number) => `${basename(path)}:${line}`;
     for (const [id, place] of this.unverified) if (place.startsWith(`${basename(path)}:`)) this.unverified.delete(id);
     try {
-      const body = await this.request("setBreakpoints", { source: { path }, breakpoints: lines.map((line) => ({ line })) });
-      (body.breakpoints as Array<{ id?: number; verified: boolean }>).forEach((bp, i) => {
-        if (!bp.verified && bp.id !== undefined) this.unverified.set(bp.id, where(lines[i]!));
+      const body = await this.request("setBreakpoints", { source: { path }, breakpoints: list });
+      (body.breakpoints as Array<{ id?: number; verified: boolean; message?: string }>).forEach((bp, i) => {
+        const { line, condition } = list[i]!;
+        if (!bp.verified && bp.id !== undefined) this.unverified.set(bp.id, where(line));
+        else if (!bp.verified && condition) problem = `condición no válida en ${where(line)} (${condition}): ${bp.message ?? ""}`;
       });
     } catch (err) {
       this.host.setStatus(`No se pudieron poner los breakpoints de ${basename(path)}: ${String(err)}`);
     }
+    if (problem) this.host.setStatus(`Depurador: ${problem}`);
+    return problem;
   }
 
   private async onStopped(body: { reason: string; threadId?: number; text?: string; description?: string }): Promise<void> {

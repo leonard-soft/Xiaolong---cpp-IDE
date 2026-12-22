@@ -94,6 +94,8 @@ pub fn debug_start(
     cmd.args(["-q", "-nx", "-i", "dap"]);
     for setup in GDB_SETUP { cmd.args(["-iex", setup]); }
     if let Some((_, tty)) = &console { cmd.args(["-iex", &format!("set inferior-tty {}", tty)]); }
+    // Con los símbolos ya cargados, GDB valida los breakpoints y sus condiciones antes de ejecutar.
+    cmd.arg(&program);
     cmd.current_dir(&root).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
