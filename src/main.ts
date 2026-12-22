@@ -24,6 +24,7 @@ import {
 } from "./editor/projectSettings";
 import { onTaskOutput, runTask, sendTaskInput, stopTask, type TaskId, type TaskOutputEvent } from "./editor/taskRunner";
 import { ProblemCollector, resolveProblemPath, type Problem } from "./editor/problemMatchers";
+import { GitPanel } from "./editor/gitPanel";
 import { listProjectFiles, ProjectSearch, relativePath } from "./editor/projectSearch";
 import { loadSession, saveSession } from "./editor/session";
 import { TerminalPanel } from "./editor/terminal";
@@ -66,6 +67,7 @@ class EditorApp {
   private settings: EditorSettings;
   private terminal: TerminalPanel;
   private projectSearch: ProjectSearch;
+  private git: GitPanel;
   private historyCompartment = new Compartment();
   private indentCompartment = new Compartment();
   private enterKeymapCompartment = new Compartment();
@@ -155,6 +157,19 @@ class EditorApp {
       this.mustGet<HTMLElement>("#project-search-overlay"),
       (path, line, character) => void this.navigateToUri(path, line, character),
     );
+    this.git = new GitPanel(this.mustGet<HTMLElement>("#sidebar-git"), this.mustGet<HTMLElement>("#diff-panel"), {
+      root: () => this.workspaceRoot,
+      confirm: (message) => confirm(message),
+      setStatus: (message) => this.setStatus(message),
+      openFile: (path) => void this.openFile(path),
+      unsavedFiles: () => this.unsavedFiles(),
+      onFilesChanged: async () => { await this.syncOpenFilesFromDisk(); await this.renderFileTree(); },
+      pickBranch: (branches, onPick, onCreate) => this.showPalette([
+        ...branches.map(({ name, current }) => ({ id: name, label: name, category: current ? "Actual" : "Rama", run: () => onPick(name) })),
+        { id: "\0new", label: "Crear rama nueva…", category: "Git", run: onCreate },
+      ], "CAMBIAR DE RAMA", "Nombre de la rama..."),
+      showDiffPanel: () => this.showBottomPanel("#diff-panel"),
+    });
 
     const host = this.mustGet<HTMLElement>("#editor-host");
 
@@ -527,6 +542,7 @@ class EditorApp {
   private async openWorkspace(folder: string): Promise<void> {
     this.workspaceRoot = folder;
     this.rememberSession();
+    void this.git.refresh();
     this.expandedDirs.clear();
     this.expandedDirs.add(folder);
     await this.renderFileTree();
@@ -781,6 +797,7 @@ class EditorApp {
     try {
       await writeFile(active.path, active.content);
       active.savedContent = active.content;
+      void this.git.refresh();
       this.syncDirty();
       this.renderTabs();
       void this.refreshOutline();
@@ -788,6 +805,47 @@ class EditorApp {
     } catch (err) {
       this.setStatus(`Error al guardar: ${String(err)}`);
     }
+  }
+
+  private unsavedFiles(): string[] {
+    return this.openFiles.filter((f) => f.content !== f.savedContent).map((f) => f.name);
+  }
+
+  /** Relee los archivos abiertos que cambiaron fuera del editor, sin tocar los que tienen cambios sin guardar. */
+  private async syncOpenFilesFromDisk(): Promise<void> {
+    for (const file of [...this.openFiles]) {
+      let disk: string;
+      try {
+        disk = await readFile(file.path);
+      } catch {
+        continue;
+      }
+      if (disk === file.savedContent || !this.openFiles.includes(file)) continue;
+      if (file.content !== file.savedContent) {
+        if (disk !== file.content) this.setStatus(`"${file.name}" cambió en disco y tiene cambios sin guardar`);
+        continue;
+      }
+      const previous = file.content;
+      file.content = disk;
+      file.savedContent = disk;
+      if (this.activePath !== file.path) continue;
+      // Solo se reemplaza el tramo distinto para conservar cursor y desplazamiento.
+      let from = 0;
+      while (from < previous.length && from < disk.length && previous[from] === disk[from]) from++;
+      let end = 0;
+      while (end < previous.length - from && end < disk.length - from && previous[previous.length - 1 - end] === disk[disk.length - 1 - end]) end++;
+      this.view.dispatch({ changes: { from, to: previous.length - end, insert: disk.slice(from, disk.length - end) } });
+      this.setStatus(`Actualizado desde disco: ${file.name}`);
+    }
+    this.syncDirty();
+  }
+
+  private showSidebar(view: "files" | "git"): void {
+    for (const name of ["files", "git"]) {
+      this.mustGet<HTMLElement>(`#sidebar-${name}`).classList.toggle("hidden", name !== view);
+      this.mustGet<HTMLElement>(`#tab-${name}`).setAttribute("aria-selected", String(name === view));
+    }
+    if (view === "git") void this.git.refresh();
   }
 
   private async reloadActiveFile(): Promise<void> {
@@ -840,6 +898,8 @@ class EditorApp {
       { id: "format", label: "Formatear documento", category: "Editor", shortcut: "Shift+Alt+F", run: () => void this.formatDocument() },
       { id: "quick-open", label: "Abrir archivo por nombre", category: "Archivo", shortcut: "Ctrl+P", run: () => void this.openQuickOpen() },
       { id: "project-search", label: "Buscar en el proyecto", category: "Proyecto", shortcut: "Ctrl+Shift+F", run: () => this.openProjectSearch() },
+      { id: "git-panel", label: "Mostrar panel Git", category: "Git", shortcut: "Ctrl+Shift+G", run: () => this.showSidebar("git") },
+      { id: "git-branch", label: "Cambiar de rama", category: "Git", run: () => { this.showSidebar("git"); void this.git.chooseBranch(); } },
       { id: "toggle-terminal", label: "Mostrar / ocultar terminal", category: "Vista", shortcut: "Ctrl+J", run: () => this.toggleTerminal() },
       { id: "fold-all", label: "Plegar todo", category: "Editor", shortcut: "Ctrl+Alt+[", run: () => { foldAll(this.view); this.setStatus("Todos los bloques plegados"); } },
       { id: "unfold-all", label: "Desplegar todo", category: "Editor", shortcut: "Ctrl+Alt+]", run: () => { unfoldAll(this.view); this.setStatus("Todos los bloques desplegados"); } },
@@ -1341,6 +1401,9 @@ class EditorApp {
     this.inlayHintsCheckbox.addEventListener("change", () => { this.settings.inlayHints = this.inlayHintsCheckbox.checked; this.applySettings(this.settings.inlayHints ? "Inlay hints activados" : "Inlay hints desactivados"); });
 
     // Build / tasks panel
+    on("#tab-files", () => this.showSidebar("files"));
+    on("#tab-git", () => this.showSidebar("git"));
+    on("#btn-diff-close", () => { this.mustGet<HTMLElement>("#diff-panel").classList.add("hidden"); this.view.focus(); });
     on("#btn-toggle-terminal", () => this.toggleTerminal());
     on("#btn-terminal-close", () => this.toggleTerminal());
     on("#btn-terminal-restart", () => void this.terminal.restart(this.workspaceRoot));
@@ -1376,8 +1439,9 @@ class EditorApp {
     this.replaceInput.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); if (e.ctrlKey || e.metaKey) this.replaceAllMatches(); else this.replaceCurrentMatch(); } else if (e.key === "Escape") { e.preventDefault(); this.closeFindBar(); } });
 
     window.addEventListener("keydown", (e) => this.handleGlobalKeydown(e), true);
+    window.addEventListener("focus", () => { void this.syncOpenFilesFromDisk(); void this.git.refresh(); });
     void getCurrentWindow().onCloseRequested(async (event) => {
-      const unsaved = this.openFiles.filter((f) => f.content !== f.savedContent).map((f) => f.name);
+      const unsaved = this.unsavedFiles();
       if (unsaved.length === 0) return;
       const ok = await confirm(`Hay cambios sin guardar en: ${unsaved.join(", ")}. ¿Salir y perderlos?`);
       if (!ok) event.preventDefault();
@@ -1457,6 +1521,7 @@ class EditorApp {
     if (!mod) return;
     const key = event.key.toLowerCase();
     if (key === "f" && event.shiftKey) { event.preventDefault(); this.openProjectSearch(); }
+    else if (key === "g" && event.shiftKey) { event.preventDefault(); event.stopPropagation(); this.showSidebar("git"); }
     else if (key === "p") { event.preventDefault(); void this.openQuickOpen(); }
     else if (key === "f") { event.preventDefault(); this.openFindBar(false); }
     else if (key === "h") { event.preventDefault(); this.openFindBar(true); }
@@ -1972,13 +2037,18 @@ class EditorApp {
       this.view.focus();
       return;
     }
-    this.mustGet<HTMLElement>("#build-panel").classList.add("hidden");
+    this.showBottomPanel("#terminal-panel");
     void this.terminal.show(this.workspaceRoot);
   }
 
+  private showBottomPanel(selector: "#build-panel" | "#terminal-panel" | "#diff-panel"): void {
+    for (const panel of ["#build-panel", "#terminal-panel", "#diff-panel"]) {
+      this.mustGet<HTMLElement>(panel).classList.toggle("hidden", panel !== selector);
+    }
+  }
+
   private showBuildPanel(): void {
-    this.terminal.hide();
-    this.mustGet<HTMLElement>("#build-panel").classList.remove("hidden");
+    this.showBottomPanel("#build-panel");
   }
 
   private hideBuildPanel(): void {

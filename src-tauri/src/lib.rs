@@ -1,4 +1,5 @@
 mod fs;
+mod git;
 mod lsp;
 mod project;
 mod project_settings;
@@ -41,6 +42,17 @@ pub fn run() {
             task_runner::project_task_run,
             task_runner::project_task_input,
             task_runner::project_task_stop,
+            git::git_status,
+            git::git_diff,
+            git::git_stage,
+            git::git_unstage,
+            git::git_discard,
+            git::git_commit,
+            git::git_branches,
+            git::git_switch,
+            git::git_push,
+            git::git_pull,
+            git::git_init,
             search::project_list_files,
             search::project_search,
             terminal::terminal_open,

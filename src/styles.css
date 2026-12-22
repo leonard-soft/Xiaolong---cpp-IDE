@@ -213,7 +213,7 @@ button {
   border-radius: 8px;
   padding: 7px 12px;
   border: 1px solid var(--border);
-  background: #221218;
+  background: var(--bg-elev-2);
   color: var(--text);
   font-size: 12px;
   transition: all 0.15s ease;
@@ -260,7 +260,7 @@ button {
   font-size: 11px;
   font-weight: 700;
   letter-spacing: 0.12em;
-  color: #d8b9c4;
+  color: var(--text-muted);
 }
 
 .file-tree {
@@ -1796,6 +1796,109 @@ kbd {
   flex: 1;
   min-height: 0;
 }
+.sidebar-tabs { display: flex; gap: 4px; padding: 0 8px 6px; }
+.sidebar-tab {
+  flex: 1;
+  padding: 6px 8px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+.sidebar-tab:hover { background: var(--surface-hover); color: var(--text); }
+.sidebar-tab[aria-selected="true"] { background: var(--selection); border-color: var(--border); color: var(--text); }
+.git-count { font-variant-numeric: tabular-nums; }
+#sidebar-files.hidden,
+.git-panel.hidden,
+.git-panel .hidden { display: none; }
+.git-panel { padding: 6px 10px; }
+.git-empty { color: var(--text-muted); font-size: 12px; }
+.git-error {
+  margin-bottom: 10px;
+  padding: 8px 10px;
+  border: 1px solid color-mix(in srgb, #d7265b 60%, var(--border));
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, #d7265b 14%, var(--bg-elev));
+  color: var(--text);
+  font-size: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.git-toolbar { display: flex; gap: 6px; margin-bottom: 8px; }
+.git-toolbar .btn { flex: 1; min-width: 0; }
+.git-toolbar .settings-input { flex: 3; min-width: 0; }
+.git-toolbar .icon-btn { flex-shrink: 0; }
+.git-branch { overflow: hidden; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
+.git-message { display: block; margin-bottom: 8px; resize: vertical; line-height: 1.45; background: var(--bg-editor); }
+.git-message::placeholder { color: var(--text-muted); }
+.git-commit { width: 100%; }
+.git-panel button:disabled { opacity: 0.5; cursor: default; }
+.git-section {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 16px 0 4px;
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+}
+.git-file { display: flex; align-items: center; border-radius: var(--radius-sm); }
+.git-file:hover { background: var(--surface-hover); }
+.git-file-open {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  padding: 5px 6px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+.git-file-name { flex-shrink: 0; max-width: 75%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.git-file-dir { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-muted); font-size: 11px; }
+.git-state { width: 12px; flex-shrink: 0; font-weight: 700; text-align: center; }
+.git-state-new { color: color-mix(in srgb, #2f9e72 60%, var(--text)); }
+.git-state-gone { color: color-mix(in srgb, #d7265b 60%, var(--text)); }
+.git-state-changed { color: color-mix(in srgb, #d08a1f 60%, var(--text)); }
+.git-action {
+  flex-shrink: 0;
+  min-width: 24px;
+  padding: 3px 6px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+.git-file .git-action { font-size: 15px; line-height: 1; }
+.git-action:not(:disabled):hover { background: var(--selection); color: var(--text); }
+.sidebar-tab:focus-visible,
+.git-panel button:focus-visible,
+.git-message:focus-visible { outline: 2px solid var(--accent-bright); outline-offset: -2px; }
+.diff-output {
+  flex: 1;
+  min-height: 0;
+  margin: 0;
+  padding: 8px 0;
+  overflow: auto;
+  background: var(--bg-editor);
+  color: var(--text);
+  font-family: "JetBrains Mono", "Fira Code", ui-monospace, monospace;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.diff-output span { display: block; min-width: max-content; padding: 0 12px; }
+.diff-add { background: color-mix(in srgb, #2f9e72 22%, transparent); }
+.diff-del { background: color-mix(in srgb, #d7265b 22%, transparent); }
+.diff-hunk, .diff-meta { color: var(--text-muted); }
 .terminal-host {
   flex: 1;
   min-height: 0;

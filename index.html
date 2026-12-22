@@ -35,6 +35,11 @@
 
       <div class="workspace">
         <aside class="sidebar">
+          <div class="sidebar-tabs" role="tablist" aria-label="Barra lateral">
+            <button id="tab-files" class="sidebar-tab" type="button" role="tab" aria-controls="sidebar-files" aria-selected="true">Archivos</button>
+            <button id="tab-git" class="sidebar-tab" type="button" role="tab" aria-controls="sidebar-git" aria-selected="false" title="Control de versiones (Ctrl+Shift+G)">Git <span id="git-count" class="git-count"></span></button>
+          </div>
+          <div id="sidebar-files" role="tabpanel" aria-labelledby="tab-files">
           <div class="panel-header">
             <span class="panel-title">EXPLORADOR</span>
             <div class="panel-actions">
@@ -68,6 +73,32 @@
           </div>
           <div id="outline" class="outline">
             <div class="tree-empty">Sin símbolos en el archivo activo.</div>
+          </div>
+          </div>
+          <div id="sidebar-git" class="git-panel hidden" role="tabpanel" aria-labelledby="tab-git">
+            <div id="git-error" class="git-error hidden" role="alert"></div>
+            <div id="git-empty" class="git-empty">
+              <p id="git-empty-text">Abre una carpeta para ver sus cambios.</p>
+              <button id="btn-git-init" class="btn btn-small hidden" type="button">Iniciar repositorio</button>
+            </div>
+            <div id="git-content" class="hidden">
+              <div class="git-toolbar">
+                <button id="btn-git-branch" class="btn btn-small git-branch" type="button"></button>
+                <button id="btn-git-refresh" class="icon-btn" type="button" title="Actualizar estado" aria-label="Actualizar estado">↻</button>
+              </div>
+              <form id="git-branch-form" class="git-toolbar hidden">
+                <input id="git-branch-name" class="settings-input" type="text" aria-label="Nombre de la rama nueva" placeholder="Nombre de la rama nueva" spellcheck="false" autocomplete="off" required />
+                <button class="btn btn-small btn-primary" type="submit">Crear</button>
+                <button id="btn-git-branch-cancel" class="btn btn-small" type="button">Cancelar</button>
+              </form>
+              <div class="git-toolbar">
+                <button id="btn-git-pull" class="btn btn-small" type="button" title="Traer los commits del remoto (solo si no hay divergencias)">Traer</button>
+                <button id="btn-git-push" class="btn btn-small" type="button" title="Subir los commits de esta rama al remoto">Subir</button>
+              </div>
+              <textarea id="git-message" class="settings-input git-message" rows="3" aria-label="Mensaje del commit" placeholder="Mensaje del commit (Ctrl+Enter)"></textarea>
+              <button id="btn-git-commit" class="btn btn-small btn-primary git-commit" type="button" title="Crear un commit con los archivos preparados">Commit</button>
+              <div id="git-lists" class="git-lists"></div>
+            </div>
           </div>
         </aside>
 
@@ -155,6 +186,19 @@
               <span aria-hidden="true">›</span>
               <input id="task-input" class="settings-input" type="text" aria-label="Entrada del programa" placeholder="Entrada del programa (Enter envía, Ctrl+D cierra la entrada)" spellcheck="false" autocomplete="off" />
             </div>
+          </section>
+          <section id="diff-panel" class="build-panel hidden" aria-label="Diferencias">
+            <div class="build-panel-header">
+              <div class="build-panel-left">
+                <span class="panel-title">CAMBIOS</span>
+                <span id="diff-title" class="build-status"></span>
+              </div>
+              <div class="build-panel-actions">
+                <button id="btn-diff-open" class="btn btn-small" type="button">Abrir archivo</button>
+                <button id="btn-diff-close" class="icon-btn" type="button" title="Ocultar panel" aria-label="Ocultar panel">×</button>
+              </div>
+            </div>
+            <pre id="diff-output" class="diff-output" tabindex="0"></pre>
           </section>
           <section id="terminal-panel" class="build-panel hidden" aria-label="Terminal">
             <div class="build-panel-header">
@@ -336,6 +380,7 @@
               <li><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd> <span>Buscar en el proyecto</span></li>
               <li><kbd>Shift</kbd>+<kbd>Alt</kbd>+<kbd>F</kbd> <span>Formatear documento</span></li>
               <li><kbd>Ctrl</kbd>+<kbd>J</kbd> <span>Mostrar / ocultar terminal</span></li>
+              <li><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>G</kbd> <span>Panel Git</span></li>
               <li><kbd>F1</kbd> <span>Mostrar / ocultar comandos</span></li>
               <li><kbd>F5</kbd> <span>Ejecutar tarea por defecto</span></li>
               <li><kbd>Ctrl</kbd>+<kbd>`</kbd> <span>Mostrar / ocultar salida de build</span></li>
