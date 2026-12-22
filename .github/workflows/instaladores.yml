@@ -1,10 +1,12 @@
 name: Instaladores
 
 # Con una etiqueta vX.Y.Z crea un borrador de release con los instaladores.
-# Lanzado a mano, los deja como artefactos de la ejecución.
+# Lanzado a mano, o al cambiar la configuración de empaquetado, los deja como artefactos de la ejecución.
 on:
   push:
     tags: ["v*"]
+    branches: [main]
+    paths: [.github/workflows/instaladores.yml, src-tauri/tauri.conf.json]
   workflow_dispatch:
 
 permissions:
