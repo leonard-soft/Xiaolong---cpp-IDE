@@ -13,12 +13,21 @@ export async function listDir(path: string): Promise<FsEntry[]> {
   return await invoke<FsEntry[]>("fs_list_dir", { path });
 }
 
+/** Archivos con saltos CRLF: el editor trabaja con LF y al guardar se restauran. */
+const crlfFiles = new Set<string>();
+
 export async function readFile(path: string): Promise<string> {
-  return await invoke<string>("fs_read_file", { path });
+  const contents = await invoke<string>("fs_read_file", { path });
+  if (!contents.includes("\r\n")) {
+    crlfFiles.delete(path);
+    return contents;
+  }
+  crlfFiles.add(path);
+  return contents.replace(/\r\n/g, "\n");
 }
 
 export async function writeFile(path: string, contents: string): Promise<void> {
-  await invoke("fs_write_file", { path, contents });
+  await invoke("fs_write_file", { path, contents: crlfFiles.has(path) ? contents.replace(/\r?\n/g, "\r\n") : contents });
 }
 
 export async function createFolder(parent: string, name: string): Promise<string> {
@@ -30,7 +39,9 @@ export async function createFile(parent: string, name: string, contents = ""): P
 }
 
 export async function renamePath(from: string, to: string): Promise<string> {
-  return await invoke<string>("fs_rename", { from, to });
+  const renamed = await invoke<string>("fs_rename", { from, to });
+  if (crlfFiles.delete(from)) crlfFiles.add(renamed);
+  return renamed;
 }
 
 export async function removePath(path: string): Promise<void> {
