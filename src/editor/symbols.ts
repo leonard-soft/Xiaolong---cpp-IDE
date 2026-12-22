@@ -1,5 +1,6 @@
 import type { LspDocumentSymbol } from "./lsp";
 import { basename, pathFromUri } from "./workspace";
+import { icon, type IconName } from "./icons";
 
 const KIND_NAMES: Record<number, string> = {
   1: "Archivo", 2: "Módulo", 3: "Namespace", 4: "Paquete",
@@ -11,19 +12,18 @@ const KIND_NAMES: Record<number, string> = {
   25: "Evento", 26: "Operador",
 };
 
-const KIND_ICONS: Record<number, string> = {
-  1: "▤", 2: "◫", 3: "◈", 4: "◇", 5: "▣", 6: "▪", 7: "◉", 8: "◆",
-  9: "◌", 10: "▦", 11: "◇", 12: "ƒ", 13: "▸", 14: "◉", 15: "❝",
-  16: "#", 17: "◐", 18: "▤", 19: "◫", 20: "⚿", 21: "∅", 22: "▪",
-  23: "▥", 24: "⟨⟩", 25: "⚡", 26: "⊕",
+const KIND_ICONS: Record<number, IconName> = {
+  1: "file", 2: "box", 3: "braces", 4: "box", 5: "box", 6: "square-function",
+  9: "square-function", 10: "list", 12: "square-function", 13: "variable",
+  18: "list", 19: "braces", 23: "box", 24: "type",
 };
 
 export function symbolKindName(kind: number): string {
   return KIND_NAMES[kind] ?? "Símbolo";
 }
 
-export function symbolKindIcon(kind: number): string {
-  return KIND_ICONS[kind] ?? "◆";
+function symbolKindIcon(kind: number): SVGSVGElement {
+  return icon(KIND_ICONS[kind] ?? "tag");
 }
 
 export type SymbolTarget = { uri: string; line: number; character: number };
@@ -51,16 +51,16 @@ export function renderOutline(
       row.style.paddingLeft = `${8 + depth * 12}px`;
       row.title = `${symbol.name} · ${symbolKindName(symbol.kind)}${symbol.detail ? ` · ${symbol.detail}` : ""}`;
 
-      const icon = document.createElement("span");
-      icon.className = "outline-icon kind-" + symbol.kind;
-      icon.textContent = symbolKindIcon(symbol.kind);
+      const iconEl = document.createElement("span");
+      iconEl.className = "outline-icon kind-" + symbol.kind;
+      iconEl.append(symbolKindIcon(symbol.kind));
       const label = document.createElement("span");
       label.className = "outline-label";
       label.textContent = symbol.name;
       const kind = document.createElement("span");
       kind.className = "outline-kind";
       kind.textContent = symbolKindName(symbol.kind);
-      row.append(icon, label, kind);
+      row.append(iconEl, label, kind);
 
       row.addEventListener("click", () => {
         onPick({ uri: "", line: symbol.selectionRange.start.line, character: symbol.selectionRange.start.character });
@@ -98,9 +98,9 @@ export function renderSymbolSearchResults(
     const row = document.createElement("button");
     row.type = "button";
     row.className = "symbol-result-row";
-    const icon = document.createElement("span");
-    icon.className = "symbol-result-icon kind-" + item.kind;
-    icon.textContent = symbolKindIcon(item.kind);
+    const iconEl = document.createElement("span");
+    iconEl.className = "symbol-result-icon kind-" + item.kind;
+    iconEl.append(symbolKindIcon(item.kind));
     const name = document.createElement("span");
     name.className = "symbol-result-name";
     name.textContent = item.name;
@@ -108,7 +108,7 @@ export function renderSymbolSearchResults(
     detail.className = "symbol-result-detail";
     const path = pathFromUri(item.target.uri);
     detail.textContent = `${item.detail ? `${item.detail} · ` : ""}${path ? basename(path) : ""}:${item.target.line + 1}`;
-    row.append(icon, name, detail);
+    row.append(iconEl, name, detail);
     row.title = `${item.name} · ${symbolKindName(item.kind)}`;
     row.addEventListener("click", () => onPick(item.target));
     host.appendChild(row);

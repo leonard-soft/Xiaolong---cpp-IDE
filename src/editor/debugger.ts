@@ -2,6 +2,7 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 import type { BreakpointStore } from "./breakpoints";
 import { TerminalPanel } from "./terminal";
 import { basename } from "./workspace";
+import { icon } from "./icons";
 
 type Message = {
   type: "response" | "event" | "request";
@@ -324,7 +325,7 @@ export class Debugger {
     const show = async (): Promise<void> => {
       const open = this.expanded.has(key);
       row.setAttribute("aria-expanded", String(open));
-      arrow.textContent = open ? "▾" : "▸";
+      arrow.replaceChildren(icon(open ? "chevron-down" : "chevron-right"));
       children.replaceChildren();
       if (!open) return;
       try {
@@ -361,7 +362,7 @@ export class Debugger {
       const remove = document.createElement("button");
       remove.type = "button";
       remove.className = "git-action";
-      remove.textContent = "×";
+      remove.append(icon("x"));
       remove.title = `Quitar ${expression}`;
       remove.setAttribute("aria-label", remove.title);
       remove.addEventListener("click", () => { this.watches = this.watches.filter((w) => w !== expression); void this.renderWatches(this.epoch); });

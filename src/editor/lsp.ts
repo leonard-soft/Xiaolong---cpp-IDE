@@ -5,6 +5,7 @@ import type { EditorView, Tooltip } from "@codemirror/view";
 import { StateEffect, StateField, RangeSet } from "@codemirror/state";
 import { Decoration, EditorView as EV, showTooltip, gutter, GutterMarker } from "@codemirror/view";
 import type { DecorationSet } from "@codemirror/view";
+import { icon } from "./icons";
 
 export type LspDiagnostic = {
   range: { start: { line: number; character: number }; end: { line: number; character: number } };
@@ -80,7 +81,7 @@ class DiagGutterMarker extends GutterMarker {
     const el = document.createElement("span");
     const sev = this.severity;
     el.className = `cm-lsp-gutter ${sev === 1 ? "err" : sev === 2 ? "warn" : "info"}`;
-    el.textContent = sev === 1 ? "●" : sev === 2 ? "▲" : "■";
+    el.append(icon(sev === 1 ? "circle-x" : sev === 2 ? "triangle-alert" : "info"));
     el.title = this.messages.join("\n");
     return el;
   }

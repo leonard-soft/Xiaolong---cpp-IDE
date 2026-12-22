@@ -37,6 +37,7 @@ import { loadSession, saveSession } from "./editor/session";
 import { TerminalPanel } from "./editor/terminal";
 import { renderOutline, renderSymbolSearchResults, type SymbolTarget } from "./editor/symbols";
 import { basename, createFile, createFolder, dirname, extname, fileIcon, isTextLike, languageNameForPath, listDir, pathFromUri, pickFolder, readFile, removePath, renamePath, writeFile, type FsEntry } from "./editor/workspace";
+import { hydrateIcons, icon } from "./editor/icons";
 import type { EditorSettings, FindMatch } from "./editor/types";
 
 const BASE_DEFAULT_KEYMAP = defaultKeymap.filter((b) => b.run !== toggleComment && b.run !== toggleBlockComment);
@@ -153,7 +154,7 @@ class EditorApp {
   private inlayHintTimer: number | null = null;
   private configTimer: number | null = null;
   private projectConfiguration: ProjectSettings | null = null;
-  private configSummary = "CFG: —";
+  private configSummary = "Configuración: sin detectar";
   private taskUnlisten: (() => void) | null = null;
   private currentTask: TaskId | null = null;
   private taskRunning = false;
@@ -166,6 +167,7 @@ class EditorApp {
 
   constructor() {
     this.settings = loadSettings();
+    hydrateIcons(document);
     this.applyUiSettings();
     this.syncSettingsControls();
     this.renderSnippetGrid();
@@ -174,7 +176,7 @@ class EditorApp {
     this.terminal = new TerminalPanel(
       this.mustGet<HTMLElement>("#terminal-panel"),
       this.mustGet<HTMLElement>("#terminal-host"),
-      "terminal cerrada: pulsa ↻ para abrir otra",
+      "terminal cerrada: usa el botón de reiniciar para abrir otra",
     );
     this.debug = new Debugger(this.mustGet<HTMLElement>("#debug-panel"), this.breakpoints, {
       setStatus: (message) => this.setStatus(message),
@@ -201,14 +203,14 @@ class EditorApp {
       pickBranch: (branches, onPick, onCreate) => this.showPalette([
         ...branches.map(({ name, current }) => ({ id: name, label: name, category: current ? "Actual" : "Rama", run: () => onPick(name) })),
         { id: "\0new", label: "Crear rama nueva…", category: "Git", run: onCreate },
-      ], "CAMBIAR DE RAMA", "Nombre de la rama..."),
+      ], "Cambiar de rama", "Nombre de la rama"),
       showDiffPanel: () => this.showBottomPanel("#diff-panel"),
     });
     this.github = new GithubAccount(this.mustGet<HTMLElement>("#github-account"), {
       setStatus: (message) => this.setStatus(message),
       pickRepo: (repos, onPick) => this.showPalette(
         repos.map((repo) => ({ id: repo.name, label: repo.name, category: repo.private ? "Privado" : "Público", run: () => onPick(repo) })),
-        "CLONAR DE GITHUB", "Nombre del repositorio...",
+        "Clonar de GitHub", "Nombre del repositorio",
       ),
       openFolder: (path) => this.openWorkspace(path),
     });
@@ -216,7 +218,7 @@ class EditorApp {
     this.panes = [this.createPane()];
     this.setActivePane(this.panes[0]!);
     this.lsp.onStatus = (msg) => {
-      this.lspInfoEl.textContent = msg.includes("listo") || msg.includes("conectado") ? "LSP: clangd" : (msg.includes("no disponible") ? "LSP: off" : "LSP: …");
+      this.lspInfoEl.textContent = msg.includes("listo") || msg.includes("conectado") ? "clangd" : (msg.includes("no disponible") ? "Sin clangd" : "Iniciando clangd");
       this.lspInfoEl.title = msg;
       this.lspInfoEl.classList.toggle("is-match", msg.includes("listo") || msg.includes("conectado"));
       this.lspInfoEl.classList.toggle("is-off", msg.includes("no disponible") || msg.includes("error") || msg.includes("detuvo"));
@@ -228,7 +230,7 @@ class EditorApp {
     };
     this.lsp.onDiagnostics = (summary, diagnostics) => {
       const errs = diagnostics.filter((d) => d.severity === 1).length;
-      this.diagInfoEl.textContent = `Diag: ${summary}`;
+      this.diagInfoEl.textContent = diagnostics.length > 0 ? summary : "Sin problemas";
       this.diagInfoEl.classList.toggle("is-error", errs > 0);
       this.diagInfoEl.classList.toggle("is-warn", errs === 0 && diagnostics.length > 0);
     };
@@ -258,7 +260,7 @@ class EditorApp {
     const close = document.createElement("button");
     close.type = "button";
     close.className = "tab-close";
-    close.textContent = "×";
+    close.append(icon("x"));
     close.title = "Cerrar este editor";
     close.setAttribute("aria-label", close.title);
     header.append(title, close);
@@ -501,14 +503,13 @@ class EditorApp {
     }
     const overlay = this.mustGet<HTMLElement>("#new-item-overlay");
     const title = this.mustGet<HTMLElement>("#new-item-title");
-    const icon = this.mustGet<HTMLElement>("#new-item-icon");
     const input = this.mustGet<HTMLInputElement>("#new-item-input");
     const hint = this.mustGet<HTMLElement>("#new-item-hint");
     const createBtn = this.mustGet<HTMLButtonElement>("#btn-new-item-create");
     const root = parentDir;
 
-    title.textContent = kind === "folder" ? "NUEVA CARPETA" : "NUEVO ARCHIVO";
-    icon.textContent = kind === "folder" ? "▸" : "◆";
+    title.textContent = kind === "folder" ? "Nueva carpeta" : "Nuevo archivo";
+    this.mustGet<HTMLElement>("#new-item-icon").replaceChildren(icon(kind === "folder" ? "folder" : "file"));
     input.placeholder = kind === "folder" ? "Nombre de la carpeta" : "Nombre (ej. main.cpp)";
     input.value = "";
     hint.classList.remove("error");
@@ -747,7 +748,7 @@ class EditorApp {
   private async refreshProjectConfig(): Promise<void> {
     if (!this.workspaceRoot) {
       this.projectConfigEl.innerHTML = `<div class="tree-empty">Abre una carpeta para detectar archivos de configuración.</div>`;
-      this.configSummary = "CFG: —";
+      this.configSummary = "Configuración: sin detectar";
       this.renderCommandsStatus();
       return;
     }
@@ -772,7 +773,7 @@ class EditorApp {
     const summary = this.projectConfiguration
       ? `${this.projectConfiguration.compiler} · ${this.projectConfiguration.standard} · ${this.projectConfiguration.profile} · default:${this.projectConfiguration.tasks.default_task} · ${this.projectConfiguration.targets.length} target(s)`
       : "Sin .cpp-ide.json/.toml";
-    this.configSummary = `CFG: ${entries.length}/${PROJECT_CONFIG_KINDS.length} · ${summary}`;
+    this.configSummary = `Configuración: ${entries.length}/${PROJECT_CONFIG_KINDS.length} · ${summary}`;
     this.renderCommandsStatus();
   }
 
@@ -810,14 +811,14 @@ class EditorApp {
       row.className = "tree-item";
       row.style.paddingLeft = `${10 + depth * 14}px`;
       if (!entry.is_dir && entry.path === this.activePath) row.classList.add("active");
-      const icon = document.createElement("span");
+      const iconEl = document.createElement("span");
       const badge = entry.is_dir ? null : fileIcon(entry.path);
-      icon.className = `tree-icon${badge ? ` file-badge ${badge.className}` : ""}`;
-      icon.textContent = entry.is_dir ? (this.expandedDirs.has(entry.path) ? "▾" : "▸") : (badge?.label ?? "◆");
+      iconEl.className = `tree-icon${badge ? ` file-badge ${badge.className}` : ""}`;
+      iconEl.append(entry.is_dir ? icon(this.expandedDirs.has(entry.path) ? "chevron-down" : "chevron-right") : (badge?.label ?? icon("file")));
       const label = document.createElement("span");
       label.className = "tree-label";
       label.textContent = entry.name;
-      row.append(icon, label);
+      row.append(iconEl, label);
       row.title = entry.path;
       row.dataset.path = entry.path;
       row.dataset.name = entry.name;
@@ -961,23 +962,26 @@ class EditorApp {
       tab.className = `tab ${file.path === this.activePath ? "active" : ""}`;
       tab.title = file.path;
 
-      const dot = document.createElement("span");
-      dot.className = "tab-dot";
       const label = document.createElement("span");
       label.className = "tab-label";
       label.textContent = file.name;
-      const dirty = document.createElement("span");
-      dirty.className = "tab-dirty";
-      dirty.textContent = file.content !== file.savedContent ? "●" : "";
       const close = document.createElement("button");
       close.type = "button";
       close.className = "tab-close";
-      close.textContent = "×";
+      close.append(icon("x"));
       close.title = "Cerrar";
+      close.setAttribute("aria-label", `Cerrar ${file.name}`);
       close.addEventListener("click", (e) => { e.stopPropagation(); void this.closeFile(file.path); });
 
       tab.addEventListener("click", () => this.switchToFile(file.path));
-      tab.append(dot, label, dirty, close);
+      tab.append(label);
+      if (file.content !== file.savedContent) {
+        const dirty = document.createElement("span");
+        dirty.className = "tab-dirty";
+        dirty.title = "Cambios sin guardar";
+        tab.append(dirty);
+      }
+      tab.append(close);
       this.tabsEl.appendChild(tab);
     }
   }
@@ -1137,7 +1141,7 @@ class EditorApp {
       { id: "lsp-symbols", label: "Buscar símbolos (workspace)", category: "LSP", shortcut: "Ctrl+T", run: () => this.openSymbolSearch() },
       { id: "lsp-rename-symbol", label: "Renombrar símbolo", category: "LSP", shortcut: "Ctrl+Shift+R", run: () => void this.openSymbolRenameDialog() },
       { id: "lsp-code-actions", label: "Acciones rápidas / fixes", category: "LSP", shortcut: "Ctrl+.", run: () => void this.openCodeActions() },
-      { id: "refresh-outline", label: "Actualizar outline", category: "LSP", run: () => { void this.refreshOutline().then(() => this.setStatus("Outline actualizado")); } },
+      { id: "refresh-outline", label: "Actualizar símbolos", category: "LSP", run: () => { void this.refreshOutline().then(() => this.setStatus("Símbolos actualizados")); } },
 
       { id: "task-default", label: "Ejecutar tarea por defecto", category: "Tareas", shortcut: "F5", run: () => void this.runDefaultTask() },
       { id: "task-configure", label: "Ejecutar tarea: Configure", category: "Tareas", run: () => void this.openBuildPanel("configure") },
@@ -1200,7 +1204,7 @@ class EditorApp {
   }
 
   private openPalette(): void {
-    this.showPalette(this.buildPaletteCommands(), "PALETA DE COMANDOS", "Buscar acción o comando...");
+    this.showPalette(this.buildPaletteCommands(), "Paleta de comandos", "Buscar acción o comando");
   }
 
   private async openQuickOpen(): Promise<void> {
@@ -1210,7 +1214,7 @@ class EditorApp {
       const files = (await listProjectFiles(root)).filter(isTextLike);
       this.showPalette(
         files.map((path) => ({ id: path, label: relativePath(path, root), category: "Archivo", run: () => void this.openFile(path) })),
-        "ABRIR ARCHIVO",
+        "Abrir archivo",
         "Nombre del archivo...",
       );
     } catch (err) {
@@ -1363,7 +1367,7 @@ class EditorApp {
   private foldingExtensions(): Extension[] {
     if (!this.settings.codeFolding) return [];
     return [
-      foldGutter({ markerDOM: (open) => { const m = document.createElement("span"); m.className = `cm-foldMarker ${open ? "is-open" : "is-closed"}`; m.textContent = open ? "▾" : "▸"; m.title = open ? "Plegar bloque" : "Desplegar bloque"; return m; } }),
+      foldGutter({ markerDOM: (open) => { const m = document.createElement("span"); m.className = `cm-foldMarker ${open ? "is-open" : "is-closed"}`; m.append(icon(open ? "chevron-down" : "chevron-right")); m.title = open ? "Plegar bloque" : "Desplegar bloque"; return m; } }),
       codeFolding({ preparePlaceholder: (state, range) => Math.max(0, state.doc.lineAt(range.to).number - state.doc.lineAt(range.from).number), placeholderDOM: (_v, onclick, lineSpan: number) => { const el = document.createElement("span"); el.className = "cm-foldPlaceholder"; el.textContent = lineSpan > 0 ? `… ${lineSpan} lín.` : "…"; el.title = "Clic para desplegar"; el.onclick = onclick; return el; } }),
       keymap.of([
         { key: "Ctrl-Shift-[", mac: "Cmd-Alt-[", run: this.runFoldCommand(foldCode, "Bloque plegado") },
@@ -1439,57 +1443,36 @@ class EditorApp {
 
   private editorThemeExtension(): Extension {
     const dark = this.isDarkTheme();
-    const palette = {
-      "ruby-dark":   { bg: "#140b0f", gutter: "#160d12", gutterText: "#7f6470", line: "#2a151d", caret: "#ff5f93", activeGutter: "rgba(215,38,91,0.12)", activeGutterText: "#ff8eb1", activeLine: "rgba(215,38,91,0.07)", sel: "rgba(215,38,91,0.28)", panel: "#180d12", panelBorder: "#3a1a24", tooltip: "#1a0f13", tooltipSel: "rgba(215,38,91,0.28)", match: "rgba(242,198,160,0.22)", matchOutline: "rgba(242,198,160,0.78)" },
-      "onyx-dark":   { bg: "#14171b", gutter: "#171a1f", gutterText: "#7f8894", line: "#2a2f38", caret: "#8ecbff", activeGutter: "rgba(120,160,220,0.14)", activeGutterText: "#c9d8ea", activeLine: "rgba(120,160,220,0.07)", sel: "rgba(120,160,220,0.28)", panel: "#181c22", panelBorder: "#343b46", tooltip: "#1a1f27", tooltipSel: "rgba(120,160,220,0.26)", match: "rgba(170,200,255,0.18)", matchOutline: "rgba(170,200,255,0.65)" },
-      "jade-dark":   { bg: "#0f1715", gutter: "#111b18", gutterText: "#6f8a83", line: "#1f332d", caret: "#7ee2b8", activeGutter: "rgba(64,190,140,0.14)", activeGutterText: "#a7f0d2", activeLine: "rgba(64,190,140,0.08)", sel: "rgba(64,190,140,0.26)", panel: "#13201d", panelBorder: "#26423a", tooltip: "#14221f", tooltipSel: "rgba(64,190,140,0.24)", match: "rgba(170,240,210,0.18)", matchOutline: "rgba(126,226,184,0.7)" },
-      "jetbrains-light": { bg: "#ffffff", gutter: "#f5f6f8", gutterText: "#7a7f87", line: "#dfe3ea", caret: "#2b7fff", activeGutter: "rgba(43,127,255,0.10)", activeGutterText: "#2b5ea8", activeLine: "rgba(43,127,255,0.06)", sel: "rgba(43,127,255,0.20)", panel: "#f7f8fa", panelBorder: "#d6dbe3", tooltip: "#ffffff", tooltipSel: "rgba(43,127,255,0.14)", match: "rgba(255,214,102,0.35)", matchOutline: "rgba(215,160,40,0.75)" },
-      "diamond-light": { bg: "#f7fcff", gutter: "#eef7fc", gutterText: "#6f8a99", line: "#d6e8f2", caret: "#1a9bd7", activeGutter: "rgba(26,155,215,0.10)", activeGutterText: "#1f6f97", activeLine: "rgba(26,155,215,0.06)", sel: "rgba(26,155,215,0.20)", panel: "#f2f9fd", panelBorder: "#cfe3ee", tooltip: "#ffffff", tooltipSel: "rgba(26,155,215,0.14)", match: "rgba(140,220,255,0.28)", matchOutline: "rgba(26,155,215,0.65)" },
-    }[this.settings.uiTheme];
-
-    const accentMap = {
-      ruby:    { main: "#d7265b", soft: palette.sel },
-      emerald: { main: "#2f9e72", soft: "rgba(47,158,114,0.24)" },
-      sapphire:{ main: "#2b7fff", soft: "rgba(43,127,255,0.22)" },
-      amber:   { main: "#d08a1f", soft: "rgba(208,138,31,0.24)" },
-      violet:  { main: "#8b5cf6", soft: "rgba(139,92,246,0.24)" },
-    }[this.settings.uiAccent];
-    const sel = this.settings.uiAccent === "ruby" ? palette.sel : accentMap.soft;
-    const caret = this.settings.uiAccent === "ruby" ? palette.caret : accentMap.main;
-
     const theme = EditorView.theme({
-      "&": { height: "100%", backgroundColor: "transparent", color: dark ? "#eef2f6" : "#1f2a33", fontSize: "14px" },
-      ".cm-scroller": { fontFamily: '"JetBrains Mono", "Fira Code", "Cascadia Code", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace', lineHeight: "1.65", overflow: "auto" },
-      ".cm-content": { padding: "14px 0", caretColor: caret },
-      ".cm-line": { padding: "0 16px 0 10px" },
-      ".cm-gutters": { backgroundColor: palette.gutter, color: palette.gutterText, border: "none", borderRight: `1px solid ${palette.line}`, paddingRight: "4px" },
-      ".cm-lineNumbers .cm-gutterElement": { padding: "0 10px 0 14px", minWidth: "48px" },
-      ".cm-activeLineGutter": { backgroundColor: palette.activeGutter, color: palette.activeGutterText },
-      ".cm-activeLine": { backgroundColor: palette.activeLine },
-      "&.cm-focused .cm-cursor, .cm-cursor": { borderLeftColor: caret, borderLeftWidth: "2px" },
-      ".cm-selectionBackground, ::selection": { backgroundColor: `${sel} !important` },
-      "&.cm-focused .cm-selectionBackground": { backgroundColor: `${sel} !important` },
-      ".cm-panels": { backgroundColor: palette.panel, color: dark ? "#eef2f6" : "#1f2a33", borderBottom: `1px solid ${palette.panelBorder}` },
-      ".cm-searchMatch": { backgroundColor: "rgba(242, 198, 160, 0.25)", outline: "1px solid rgba(242, 198, 160, 0.35)" },
-      ".cm-searchMatch.cm-searchMatch-selected": { backgroundColor: sel },
-      ".cm-selectionMatch": { backgroundColor: sel },
-      ".cm-word-highlight": { backgroundColor: palette.match, outline: `1px solid ${palette.matchOutline}`, borderRadius: "2px" },
-      "&.cm-focused .cm-matchingBracket, .cm-matchingBracket": { backgroundColor: palette.match, outline: `1px solid ${palette.matchOutline}`, borderRadius: "2px" },
-      "&.cm-focused .cm-nonmatchingBracket, .cm-nonmatchingBracket": { backgroundColor: "rgba(255, 95, 147, 0.20)", outline: "1px solid rgba(255, 95, 147, 0.7)", borderRadius: "2px" },
-      ".cm-tooltip": { backgroundColor: palette.tooltip, border: `1px solid ${palette.panelBorder}`, color: dark ? "#eef2f6" : "#1f2a33" },
-      ".cm-tooltip.cm-tooltip-autocomplete": { backgroundColor: palette.tooltip, border: `1px solid ${palette.panelBorder}`, borderRadius: "10px", boxShadow: dark ? "0 16px 36px rgba(0,0,0,0.45)" : "0 10px 24px rgba(20,30,40,0.12)", overflow: "hidden" },
-      ".cm-tooltip.cm-tooltip-autocomplete > ul": { fontFamily: '"JetBrains Mono", "Fira Code", "Cascadia Code", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace', padding: "4px" },
-      ".cm-tooltip.cm-tooltip-autocomplete > ul > li": { padding: "5px 8px", borderRadius: "6px" },
-      ".cm-tooltip.cm-tooltip-autocomplete > ul > li[aria-selected]": { backgroundColor: palette.tooltipSel, outline: `1px solid ${palette.panelBorder}` },
-      ".cm-completionMatchedText": { color: accentMap.main, fontWeight: "700", textDecoration: "none" },
-      ".cm-completionDetail": { color: dark ? "#aeb8c4" : "#667584", fontSize: "11px", marginLeft: "10px" },
-      ".cm-tooltip.cm-completionInfo": { backgroundColor: palette.tooltip, border: `1px solid ${palette.panelBorder}`, borderRadius: "10px", padding: "8px 10px" },
-      ".cm-snippetField": { backgroundColor: palette.match, outline: `1px solid ${palette.matchOutline}`, borderRadius: "3px" },
-      ".cm-snippetFieldPosition": { borderLeft: `2px dotted ${accentMap.main}` },
-      ".cm-foldGutter .cm-gutterElement": { padding: "0 6px", color: palette.gutterText },
-      ".cm-foldMarker": { display: "inline-block", lineHeight: "1" },
-      ".cm-foldMarker.is-closed": { color: accentMap.main },
-      ".cm-foldPlaceholder": { backgroundColor: sel, border: `1px solid ${palette.panelBorder}`, color: accentMap.main, borderRadius: "4px", margin: "0 4px", padding: "0 6px", fontSize: "12px", cursor: "pointer" },
+      "&": { height: "100%", backgroundColor: "transparent", color: "var(--text)", fontSize: "14px" },
+      ".cm-scroller": { fontFamily: "var(--mono)", lineHeight: "1.65", overflow: "auto" },
+      ".cm-content": { padding: "12px 0", caretColor: "var(--accent-text)" },
+      ".cm-line": { padding: "0 16px 0 8px" },
+      ".cm-gutters": { backgroundColor: "var(--bg-editor)", color: "var(--text-dim)", border: "none", paddingRight: "4px" },
+      ".cm-lineNumbers .cm-gutterElement": { padding: "0 8px 0 12px", minWidth: "48px" },
+      ".cm-activeLineGutter": { backgroundColor: "var(--active-line)", color: "var(--text)" },
+      ".cm-activeLine": { backgroundColor: "var(--active-line)" },
+      "&.cm-focused .cm-cursor, .cm-cursor": { borderLeftColor: "var(--accent-text)", borderLeftWidth: "2px" },
+      ".cm-selectionBackground, ::selection": { backgroundColor: "var(--selection) !important" },
+      "&.cm-focused .cm-selectionBackground": { backgroundColor: "var(--selection) !important" },
+      ".cm-panels": { backgroundColor: "var(--bg-panel)", color: "var(--text)", borderBottom: "1px solid var(--border)" },
+      ".cm-searchMatch": { backgroundColor: "color-mix(in srgb, var(--warning) 28%, transparent)" },
+      ".cm-searchMatch.cm-searchMatch-selected": { backgroundColor: "color-mix(in srgb, var(--warning) 50%, transparent)" },
+      ".cm-selectionMatch": { backgroundColor: "var(--match)" },
+      ".cm-word-highlight": { backgroundColor: "var(--match)" },
+      "&.cm-focused .cm-matchingBracket, .cm-matchingBracket": { backgroundColor: "var(--match)", outline: "1px solid var(--match-line)", borderRadius: "2px" },
+      "&.cm-focused .cm-nonmatchingBracket, .cm-nonmatchingBracket": { backgroundColor: "color-mix(in srgb, var(--danger) 20%, transparent)", outline: "1px solid var(--danger)", borderRadius: "2px" },
+      ".cm-tooltip": { backgroundColor: "var(--bg-elev)", border: "1px solid var(--border)", borderRadius: "10px", boxShadow: "var(--shadow)", color: "var(--text)" },
+      ".cm-tooltip.cm-tooltip-autocomplete > ul": { fontFamily: "var(--mono)", padding: "4px" },
+      ".cm-tooltip.cm-tooltip-autocomplete > ul > li": { padding: "4px 8px", borderRadius: "6px" },
+      ".cm-tooltip.cm-tooltip-autocomplete > ul > li[aria-selected]": { backgroundColor: "var(--bg-elev-2)", color: "var(--text)" },
+      ".cm-completionMatchedText": { color: "var(--accent-text)", fontWeight: "600", textDecoration: "none" },
+      ".cm-completionDetail": { color: "var(--text-muted)", fontSize: "11px", fontStyle: "normal", marginLeft: "8px" },
+      ".cm-tooltip.cm-completionInfo": { padding: "8px 12px" },
+      ".cm-snippetField": { backgroundColor: "var(--match)", borderRadius: "2px" },
+      ".cm-snippetFieldPosition": { borderLeft: "2px dotted var(--accent-text)" },
+      ".cm-foldGutter .cm-gutterElement": { padding: "0 4px", color: "var(--text-dim)" },
+      ".cm-foldPlaceholder": { backgroundColor: "var(--bg-elev-2)", border: "none", color: "var(--text-muted)", borderRadius: "4px", margin: "0 4px", padding: "0 8px", fontSize: "12px", cursor: "pointer" },
     }, { dark });
 
     return theme;
@@ -1576,7 +1559,7 @@ class EditorApp {
     on("#btn-refresh-config", () => void this.refreshProjectConfig());
     on("#btn-project-configure", () => this.openProjectConfigDialog());
     on("#btn-symbol-search", () => this.openSymbolSearch());
-    on("#btn-refresh-outline", () => { void this.refreshOutline().then(() => this.setStatus("Outline actualizado")); });
+    on("#btn-refresh-outline", () => { void this.refreshOutline().then(() => this.setStatus("Símbolos actualizados")); });
 
     // Acciones movidas de la barra de estado al panel de Comandos
     on("#cmd-definition", () => { this.closeCommands(); void this.lspGoTo("definition"); });
@@ -1652,6 +1635,7 @@ class EditorApp {
     on("#btn-terminal-close", () => this.toggleTerminal());
     on("#btn-terminal-restart", () => void this.startTerminal());
     on("#btn-debug", () => void this.startDebugging());
+    on("#btn-run", () => void this.buildAndRun());
     on("#btn-debug-close", () => { this.mustGet<HTMLElement>("#debug-panel").classList.add("hidden"); this.view.focus(); });
     on("#btn-toggle-build", () => this.toggleBuildPanel());
     on("#btn-build-default", () => void this.runDefaultTask());
@@ -2119,8 +2103,9 @@ class EditorApp {
       const remove = document.createElement("button");
       remove.type = "button";
       remove.className = "icon-btn";
-      remove.textContent = "×";
+      remove.append(icon("x"));
       remove.title = "Eliminar objetivo";
+      remove.setAttribute("aria-label", remove.title);
       remove.onclick = () => row.remove();
       row.append(nameInput, sourcesInput, kindSelect, remove);
       targetsContainer.appendChild(row);
@@ -2516,7 +2501,7 @@ class EditorApp {
   }
 
   private clearBuildOutput(): void {
-    this.mustGet<HTMLElement>("#build-output").textContent = "—";
+    this.mustGet<HTMLElement>("#build-output").textContent = "";
     this.problems.reset();
     this.renderProblems();
   }
@@ -2527,7 +2512,7 @@ class EditorApp {
     const problems = this.problems.all();
     const errors = problems.filter((p) => p.severity === "error").length;
     const warnings = problems.filter((p) => p.severity === "warning").length;
-    countEl.textContent = problems.length ? `${errors} error(es) · ${warnings} aviso(s)` : "0 problemas";
+    countEl.textContent = problems.length ? `${errors} ${errors === 1 ? "error" : "errores"}, ${warnings} ${warnings === 1 ? "aviso" : "avisos"}` : "0 problemas";
     countEl.classList.toggle("has-errors", errors > 0);
     countEl.classList.toggle("has-warnings", errors === 0 && warnings > 0);
     list.textContent = "";
@@ -2543,7 +2528,7 @@ class EditorApp {
     row.title = `${problem.raw}\n${problem.path}:${problem.line}:${problem.column}`;
     const badge = document.createElement("span");
     badge.className = "problem-badge";
-    badge.textContent = problem.severity === "error" ? "E" : problem.severity === "warning" ? "W" : "i";
+    badge.append(icon(problem.severity === "error" ? "circle-x" : problem.severity === "warning" ? "triangle-alert" : "info"));
     const info = document.createElement("span");
     info.className = "problem-info";
     const where = document.createElement("span");
@@ -2606,7 +2591,7 @@ class EditorApp {
     const defaultBtn = document.querySelector<HTMLButtonElement>("#btn-build-default");
     if (defaultBtn) {
       const label = task === "configure" ? "Configure" : task === "build" ? "Build" : task === "run" ? "Run" : "Test";
-      defaultBtn.textContent = `▶ ${label}`;
+      defaultBtn.querySelector("span")!.textContent = label;
       defaultBtn.title = `Ejecutar tarea por defecto: ${label} (F5)`;
     }
   }
@@ -2615,6 +2600,14 @@ class EditorApp {
     if (!this.workspaceRoot) { this.setStatus("Abre una carpeta configurada para ejecutar la tarea por defecto"); return; }
     const task = this.projectConfiguration?.tasks?.default_task ?? await loadDefaultTask(this.workspaceRoot);
     await this.executeTask(task);
+  }
+
+  private async buildAndRun(): Promise<void> {
+    if (!this.workspaceRoot) { this.setStatus("Abre una carpeta para ejecutar"); return; }
+    await this.autoSave();
+    const unsaved = this.unsavedFiles();
+    if (unsaved.length > 0) { this.setStatus(`Guarda antes de ejecutar: ${unsaved.join(", ")}`); return; }
+    if (await this.executeTask("build")) await this.executeTask("run");
   }
 
   private async cleanWorkspace(): Promise<void> {

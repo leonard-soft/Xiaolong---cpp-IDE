@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { fileIcon } from "./workspace";
+import { icon } from "./icons";
 
 export type ProjectConfigEntry = {
   kind: string;
@@ -99,13 +100,13 @@ export function renderProjectConfig(
     row.className = "tree-item config-item";
     row.title = `${entry.path}\n${entry.detail}`;
     const badge = fileIcon(entry.path);
-    const icon = document.createElement("span");
-    icon.className = `tree-icon${badge ? ` file-badge ${badge.className}` : ""}`;
-    icon.textContent = badge?.label ?? "◆";
+    const iconEl = document.createElement("span");
+    iconEl.className = `tree-icon${badge ? ` file-badge ${badge.className}` : ""}`;
+    iconEl.append(badge?.label ?? icon("file"));
     const name = document.createElement("span");
     name.className = "tree-label";
     name.textContent = entry.name;
-    row.append(icon, name);
+    row.append(iconEl, name);
     row.addEventListener("click", () => onOpen(entry.path));
     container.appendChild(row);
   }

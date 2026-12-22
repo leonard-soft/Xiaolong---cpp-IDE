@@ -11,26 +11,25 @@
     <div id="app" class="app">
       <header class="titlebar">
         <div class="brand">
-          <span class="gem" aria-hidden="true"></span>
-          <div class="brand-text">
-            <span class="brand-name">小龙</span>
-          </div>
+          <span class="seal" aria-hidden="true">龙</span>
+          <span class="brand-name">小龙</span>
         </div>
         <div class="titlebar-center">
           <span id="file-name" class="file-name">main.cpp</span>
-          <span id="dirty-dot" class="dirty-dot" title="Sin cambios">●</span>
+          <span id="dirty-dot" class="dirty-dot" title="Sin cambios"></span>
         </div>
         <div class="titlebar-actions">
-          <button id="btn-open-folder" class="btn btn-ghost" title="Abrir carpeta (Ctrl+O)">Abrir carpeta</button>
-          <button id="btn-new-project" class="btn btn-ghost" title="Crear un proyecto C++ nuevo">Nuevo proyecto</button>
-          <button id="btn-save" class="btn btn-ghost" title="Guardar (Ctrl+S)">Guardar</button>
-          <button id="btn-reload" class="btn btn-ghost" title="Recargar desde disco">Recargar</button>
-          <button id="btn-find" class="btn btn-ghost" title="Buscar (Ctrl+F)">Buscar</button>
-          <button id="btn-toggle-build" class="btn btn-ghost" title="Mostrar/Ocultar salida de build">Salida</button>
-          <button id="btn-debug" class="btn btn-ghost" title="Compilar y depurar (F6)">Depurar</button>
-          <button id="btn-toggle-terminal" class="btn btn-ghost" title="Mostrar/Ocultar terminal (Ctrl+J)">Terminal</button>
-          <button id="btn-commands" class="btn btn-ghost" title="Ver comandos y atajos (F1)">Comandos</button>
-          <button id="btn-settings" class="btn btn-ghost" title="Ajustes del editor">Ajustes</button>
+          <button id="btn-open-folder" class="icon-btn" title="Abrir carpeta (Ctrl+O)" data-icon="folder-open"></button>
+          <button id="btn-new-project" class="icon-btn" title="Crear un proyecto C++ nuevo" data-icon="package-plus"></button>
+          <button id="btn-save" class="icon-btn" title="Guardar (Ctrl+S)" data-icon="save"></button>
+          <button id="btn-reload" class="icon-btn" title="Recargar desde disco" data-icon="rotate-cw"></button>
+          <button id="btn-find" class="icon-btn" title="Buscar (Ctrl+F)" data-icon="search"></button>
+          <button id="btn-toggle-build" class="icon-btn" title="Mostrar/Ocultar salida de build" data-icon="hammer"></button>
+          <button id="btn-toggle-terminal" class="icon-btn" title="Mostrar/Ocultar terminal (Ctrl+J)" data-icon="terminal"></button>
+          <button id="btn-commands" class="icon-btn" title="Ver comandos y atajos (F1)" data-icon="keyboard"></button>
+          <button id="btn-settings" class="icon-btn" title="Ajustes del editor" data-icon="settings"></button>
+          <button id="btn-debug" class="btn" title="Compilar y depurar (F6)" data-icon="bug">Depurar</button>
+          <button id="btn-run" class="btn btn-primary" title="Compilar y ejecutar" data-icon="play">Ejecutar</button>
         </div>
       </header>
 
@@ -42,12 +41,12 @@
           </div>
           <div id="sidebar-files" role="tabpanel" aria-labelledby="tab-files">
           <div class="panel-header">
-            <span class="panel-title">EXPLORADOR</span>
+            <span class="panel-title">Explorador</span>
             <div class="panel-actions">
-              <button id="btn-tree-new-file" class="icon-btn" title="Nuevo archivo (Ctrl+Alt+N)">＋□</button>
-              <button id="btn-tree-new-folder" class="icon-btn" title="Nueva carpeta (Ctrl+Shift+N)">＋▸</button>
-              <button id="btn-tree-rename" class="icon-btn" title="Renombrar (F2)">✎</button>
-              <button id="btn-refresh-tree" class="icon-btn" title="Refrescar">↻</button>
+              <button id="btn-tree-new-file" class="icon-btn" title="Nuevo archivo (Ctrl+Alt+N)" data-icon="file-plus"></button>
+              <button id="btn-tree-new-folder" class="icon-btn" title="Nueva carpeta (Ctrl+Shift+N)" data-icon="folder-plus"></button>
+              <button id="btn-tree-rename" class="icon-btn" title="Renombrar (F2)" data-icon="pencil"></button>
+              <button id="btn-refresh-tree" class="icon-btn" title="Refrescar" data-icon="rotate-cw"></button>
             </div>
           </div>
           <div id="file-tree" class="file-tree">
@@ -55,10 +54,10 @@
           </div>
 
           <div class="panel-header panel-header-secondary">
-            <span class="panel-title">CONFIGURACIÓN</span>
+            <span class="panel-title">Configuración</span>
             <div class="panel-actions">
-              <button id="btn-project-configure" class="icon-btn" title="Configurar compilador, flags, targets y rutas">⚙</button>
-              <button id="btn-refresh-config" class="icon-btn" title="Detectar archivos de configuración">↻</button>
+              <button id="btn-project-configure" class="icon-btn" title="Configurar compilador, flags, targets y rutas" data-icon="sliders-horizontal"></button>
+              <button id="btn-refresh-config" class="icon-btn" title="Detectar archivos de configuración" data-icon="rotate-cw"></button>
             </div>
           </div>
           <div id="project-config" class="project-config">
@@ -66,10 +65,10 @@
           </div>
 
           <div class="panel-header panel-header-secondary">
-            <span class="panel-title">OUTLINE</span>
+            <span class="panel-title">Símbolos</span>
             <div class="panel-actions">
-              <button id="btn-symbol-search" class="icon-btn" title="Buscar símbolos (Ctrl+T)">⌕</button>
-              <button id="btn-refresh-outline" class="icon-btn" title="Refrescar símbolos del documento">↻</button>
+              <button id="btn-symbol-search" class="icon-btn" title="Buscar símbolos (Ctrl+T)" data-icon="search"></button>
+              <button id="btn-refresh-outline" class="icon-btn" title="Refrescar símbolos del documento" data-icon="rotate-cw"></button>
             </div>
           </div>
           <div id="outline" class="outline">
@@ -85,7 +84,7 @@
             <div id="git-content" class="hidden">
               <div class="git-toolbar">
                 <button id="btn-git-branch" class="btn btn-small git-branch" type="button"></button>
-                <button id="btn-git-refresh" class="icon-btn" type="button" title="Actualizar estado" aria-label="Actualizar estado">↻</button>
+                <button id="btn-git-refresh" class="icon-btn" type="button" title="Actualizar estado" aria-label="Actualizar estado" data-icon="rotate-cw"></button>
               </div>
               <form id="git-branch-form" class="git-toolbar hidden">
                 <input id="git-branch-name" class="settings-input" type="text" aria-label="Nombre de la rama nueva" placeholder="Nombre de la rama nueva" spellcheck="false" autocomplete="off" required />
@@ -144,17 +143,17 @@
           <div id="find-bar" class="find-bar hidden" aria-label="Buscar y reemplazar">
             <div class="find-row">
               <div class="find-input-wrap">
-                <span class="find-icon" aria-hidden="true">⌕</span>
-                <input id="find-input" class="find-input" type="text" placeholder="Buscar..." spellcheck="false" />
+                <span class="find-icon" aria-hidden="true" data-icon="search"></span>
+                <input id="find-input" class="find-input" type="text" placeholder="Buscar en este archivo" aria-label="Buscar en este archivo" spellcheck="false" />
               </div>
               <div class="find-meta">
                 <span id="find-count" class="find-count">0 resultados</span>
               </div>
               <div class="find-actions">
-                <button id="btn-find-prev" class="icon-btn" title="Anterior (Shift+Enter)">↑</button>
-                <button id="btn-find-next" class="icon-btn" title="Siguiente (Enter)">↓</button>
-                <button id="btn-toggle-replace" class="icon-btn" title="Mostrar/Ocultar reemplazo">⇄</button>
-                <button id="btn-find-close" class="icon-btn" title="Cerrar (Esc)">×</button>
+                <button id="btn-find-prev" class="icon-btn" title="Anterior (Shift+Enter)" data-icon="arrow-up"></button>
+                <button id="btn-find-next" class="icon-btn" title="Siguiente (Enter)" data-icon="arrow-down"></button>
+                <button id="btn-toggle-replace" class="icon-btn" title="Mostrar/Ocultar reemplazo" data-icon="replace"></button>
+                <button id="btn-find-close" class="icon-btn" title="Cerrar (Esc)" data-icon="x"></button>
               </div>
             </div>
             <div class="find-row find-row-secondary">
@@ -167,12 +166,12 @@
             </div>
             <div id="replace-row" class="find-row replace-row hidden">
               <div class="find-input-wrap replace-input-wrap">
-                <span class="find-icon" aria-hidden="true">↳</span>
-                <input id="replace-input" class="find-input" type="text" placeholder="Reemplazar con..." spellcheck="false" />
+                <span class="find-icon" aria-hidden="true" data-icon="corner-down-right"></span>
+                <input id="replace-input" class="find-input" type="text" placeholder="Reemplazar con" aria-label="Reemplazar con" spellcheck="false" />
               </div>
               <div class="find-actions replace-actions">
                 <button id="btn-replace" class="btn btn-small" title="Reemplazar selección actual">Reemplazar</button>
-                <button id="btn-replace-all" class="btn btn-small btn-primary" title="Reemplazar todo">Todo</button>
+                <button id="btn-replace-all" class="btn btn-small" title="Reemplazar todo">Todo</button>
               </div>
             </div>
           </div>
@@ -189,39 +188,39 @@
           <section id="build-panel" class="build-panel hidden" aria-label="Salida de build">
             <div class="build-panel-header">
               <div class="build-panel-left">
-                <span class="panel-title">SALIDA / TAREAS</span>
+                <span class="panel-title">Salida</span>
                 <span id="build-status" class="build-status">Sin ejecutar</span>
                 <span id="build-profile" class="profile-badge" title="Perfil activo">Debug</span>
                 <span id="problems-count" class="problems-count" title="Problemas detectados por GCC/Clang">0 problemas</span>
                 <button id="btn-problems-toggle" class="btn btn-small" title="Mostrar/Ocultar lista de problemas">Problemas</button>
               </div>
               <div class="build-panel-actions">
-                <button id="btn-build-default" class="btn btn-small btn-primary" title="Ejecutar tarea por defecto (F5)">▶ Build</button>
+                <button id="btn-build-default" class="btn btn-small btn-primary" title="Ejecutar tarea por defecto (F5)" data-icon="play"><span>Build</span></button>
                 <button id="btn-build-clean" class="btn btn-small" title="Limpiar artefactos">Limpiar</button>
                 <button id="btn-build-configure" class="btn btn-small" title="Ejecutar tarea configure">Configurar</button>
                 <button id="btn-build-test" class="btn btn-small" title="Ejecutar tests">Test</button>
                 <button id="btn-build-run" class="btn btn-small" title="Ejecutar tarea run">Run</button>
-                <button id="btn-build-compile" class="btn btn-small btn-primary" title="Ejecutar tarea build">Build</button>
-                <button id="btn-build-stop" class="btn btn-small" title="Detener la tarea en curso" disabled>■ Detener</button>
-                <button id="btn-build-stop-clear" class="icon-btn" title="Limpiar salida">⌫</button>
-                <button id="btn-build-close" class="icon-btn" title="Ocultar panel">×</button>
+                <button id="btn-build-compile" class="btn btn-small" title="Ejecutar tarea build">Build</button>
+                <button id="btn-build-stop" class="btn btn-small" title="Detener la tarea en curso" disabled data-icon="square">Detener</button>
+                <button id="btn-build-stop-clear" class="icon-btn" title="Limpiar salida" data-icon="eraser"></button>
+                <button id="btn-build-close" class="icon-btn" title="Ocultar panel" data-icon="x"></button>
               </div>
             </div>
             <div class="build-panel-body">
-              <pre id="build-output" class="build-output" aria-live="polite">—</pre>
+              <pre id="build-output" class="build-output" aria-live="polite"></pre>
               <div id="problems-panel" class="problems-panel hidden" aria-label="Problemas">
                 <div id="problems-list" class="problems-list"></div>
               </div>
             </div>
             <div id="task-input-row" class="task-input-row hidden">
-              <span aria-hidden="true">›</span>
+              <span class="find-icon" aria-hidden="true" data-icon="chevron-right"></span>
               <input id="task-input" class="settings-input" type="text" aria-label="Entrada del programa" placeholder="Entrada del programa (Enter envía, Ctrl+D cierra la entrada)" spellcheck="false" autocomplete="off" />
             </div>
           </section>
           <section id="debug-panel" class="build-panel debug-panel hidden" aria-label="Depurador">
             <div class="build-panel-header">
               <div class="build-panel-left">
-                <span class="panel-title">DEPURADOR</span>
+                <span class="panel-title">Depurador</span>
                 <span id="debug-status" class="build-status" role="status"></span>
               </div>
               <div class="build-panel-actions">
@@ -230,8 +229,8 @@
                 <button id="btn-debug-over" class="btn btn-small" type="button" title="Ejecutar la línea sin entrar en funciones (F10)">Siguiente</button>
                 <button id="btn-debug-into" class="btn btn-small" type="button" title="Entrar en la función (F11)">Entrar</button>
                 <button id="btn-debug-out" class="btn btn-small" type="button" title="Terminar la función actual (Shift+F11)">Salir</button>
-                <button id="btn-debug-stop" class="btn btn-small" type="button" title="Detener la depuración (Shift+F5)">■ Detener</button>
-                <button id="btn-debug-close" class="icon-btn" type="button" title="Ocultar panel" aria-label="Ocultar panel">×</button>
+                <button id="btn-debug-stop" class="btn btn-small" type="button" title="Detener la depuración (Shift+F5)" data-icon="square">Detener</button>
+                <button id="btn-debug-close" class="icon-btn" type="button" title="Ocultar panel" aria-label="Ocultar panel" data-icon="x"></button>
               </div>
             </div>
             <div class="debug-body">
@@ -256,22 +255,22 @@
           <section id="diff-panel" class="build-panel hidden" aria-label="Diferencias">
             <div class="build-panel-header">
               <div class="build-panel-left">
-                <span class="panel-title">CAMBIOS</span>
+                <span class="panel-title">Cambios</span>
                 <span id="diff-title" class="build-status"></span>
               </div>
               <div class="build-panel-actions">
                 <button id="btn-diff-open" class="btn btn-small" type="button">Abrir archivo</button>
-                <button id="btn-diff-close" class="icon-btn" type="button" title="Ocultar panel" aria-label="Ocultar panel">×</button>
+                <button id="btn-diff-close" class="icon-btn" type="button" title="Ocultar panel" aria-label="Ocultar panel" data-icon="x"></button>
               </div>
             </div>
             <pre id="diff-output" class="diff-output" tabindex="0"></pre>
           </section>
           <section id="terminal-panel" class="build-panel hidden" aria-label="Terminal">
             <div class="build-panel-header">
-              <span class="panel-title">TERMINAL</span>
+              <span class="panel-title">Terminal</span>
               <div class="build-panel-actions">
-                <button id="btn-terminal-restart" class="icon-btn" title="Reiniciar terminal en la carpeta del proyecto">↻</button>
-                <button id="btn-terminal-close" class="icon-btn" title="Ocultar terminal">×</button>
+                <button id="btn-terminal-restart" class="icon-btn" title="Reiniciar terminal en la carpeta del proyecto" data-icon="rotate-cw"></button>
+                <button id="btn-terminal-close" class="icon-btn" title="Ocultar terminal" data-icon="x"></button>
               </div>
             </div>
             <div id="terminal-host" class="terminal-host"></div>
@@ -281,12 +280,11 @@
 
       <footer class="statusbar">
         <div class="status-left">
-          <span id="lsp-info" class="status-pill" title="Estado del servidor LSP (clangd)">LSP: iniciando…</span>
+          <span id="lsp-info" class="status-pill" title="Estado del servidor LSP (clangd)">Iniciando clangd</span>
           <span id="status-message" class="status-message">Listo</span>
         </div>
         <div class="status-right">
-          <span id="diag-info" class="status-link" title="Diagnósticos de clangd">Diag: —</span>
-          <span class="status-sep"></span>
+          <span id="diag-info" class="status-link" title="Diagnósticos de clangd">Sin problemas</span>
           <span id="cursor-pos" class="status-link" title="Posición del cursor">Ln 1, Col 1</span>
         </div>
       </footer>
@@ -294,8 +292,8 @@
       <div id="settings-overlay" class="modal-overlay hidden">
         <div class="settings-dialog" role="dialog" aria-modal="true" aria-labelledby="settings-title">
           <div class="settings-header">
-            <span id="settings-title" class="settings-title">AJUSTES DEL EDITOR</span>
-            <button id="btn-settings-close" class="icon-btn" title="Cerrar (Esc)">×</button>
+            <span id="settings-title" class="settings-title">Ajustes del editor</span>
+            <button id="btn-settings-close" class="icon-btn" title="Cerrar (Esc)" data-icon="x"></button>
           </div>
           <div class="settings-body">
             <div class="settings-field">
@@ -318,11 +316,11 @@
             <div class="settings-field">
               <label for="setting-ui-theme">Tema</label>
               <select id="setting-ui-theme" class="settings-select">
-                <option value="ruby-dark">Ruby Dark (actual)</option>
+                <option value="ruby-dark">Ruby Dark</option>
                 <option value="onyx-dark">Onyx Dark</option>
-                <option value="jade-dark">Jade / Esmeralda</option>
-                <option value="jetbrains-light">JetBrains Light (corporativo)</option>
-                <option value="diamond-light">Diamond Light (celeste)</option>
+                <option value="jade-dark">Jade Dark</option>
+                <option value="jetbrains-light">JetBrains Light</option>
+                <option value="diamond-light">Diamond Light</option>
               </select>
               <span class="settings-help">Cambia colores de la UI y del editor al instante.</span>
             </div>
@@ -403,11 +401,11 @@
       <div id="palette-overlay" class="modal-overlay hidden">
         <div class="settings-dialog palette-dialog" role="dialog" aria-modal="true" aria-labelledby="palette-title">
           <div class="palette-header">
-            <span id="palette-title" class="settings-title">PALETA DE COMANDOS</span>
-            <button id="btn-palette-close" class="icon-btn" title="Cerrar (Esc)">×</button>
+            <span id="palette-title" class="settings-title">Paleta de comandos</span>
+            <button id="btn-palette-close" class="icon-btn" title="Cerrar (Esc)" data-icon="x"></button>
           </div>
           <div class="palette-body">
-            <input id="palette-input" class="settings-input palette-input" type="text" placeholder="Buscar acción o comando..." spellcheck="false" autocomplete="off" />
+            <input id="palette-input" class="settings-input palette-input" type="text" placeholder="Buscar acción o comando" aria-label="Buscar acción o comando" spellcheck="false" autocomplete="off" />
             <div id="palette-list" class="palette-list" role="listbox" aria-label="Comandos"></div>
           </div>
           <div class="settings-footer palette-footer">
@@ -419,8 +417,8 @@
       <div id="commands-overlay" class="modal-overlay hidden">
         <div class="settings-dialog commands-dialog" role="dialog" aria-modal="true" aria-labelledby="commands-title">
           <div class="settings-header">
-            <span id="commands-title" class="settings-title">COMANDOS Y ATAJOS</span>
-            <button id="btn-commands-close" class="icon-btn" title="Cerrar (Esc)">×</button>
+            <span id="commands-title" class="settings-title">Comandos y atajos</span>
+            <button id="btn-commands-close" class="icon-btn" title="Cerrar (Esc)" data-icon="x"></button>
           </div>
           <div class="commands-body">
             <ul class="shortcuts shortcuts-modal">
@@ -475,8 +473,7 @@
               <li><kbd>Ctrl</kbd>+<kbd>.</kbd> <span>Acciones rápidas / fixes (clangd + clang-tidy)</span></li>
             </ul>
             <div class="commands-section-header">
-              <span class="settings-title">ACCIONES DEL PROYECTO Y LSP</span>
-              <span class="commands-section-hint">Todo lo que antes estaba en la barra de estado</span>
+              <span class="settings-title">Acciones del proyecto y del código</span>
             </div>
             <div id="commands-actions" class="commands-actions">
               <button id="cmd-definition" type="button" class="btn btn-small">Ir a definición</button>
@@ -499,7 +496,7 @@
             </div>
             <div id="commands-status" class="commands-status"></div>
             <div class="commands-section-header">
-              <span class="settings-title">PLANTILLAS C++ (SNIPPETS)</span>
+              <span class="settings-title">Plantillas C++</span>
               <span class="commands-section-hint">Clic para insertar o escribe el prefijo en el editor</span>
             </div>
             <div id="snippet-grid" class="snippet-grid"></div>
@@ -516,13 +513,13 @@
       <div id="new-item-overlay" class="modal-overlay hidden">
         <div class="settings-dialog goto-dialog" role="dialog" aria-modal="true" aria-labelledby="new-item-title">
           <div class="settings-header">
-            <span id="new-item-title" class="settings-title">NUEVO ELEMENTO</span>
-            <button id="btn-new-item-close" class="icon-btn" title="Cerrar (Esc)">×</button>
+            <span id="new-item-title" class="settings-title">Nuevo elemento</span>
+            <button id="btn-new-item-close" class="icon-btn" title="Cerrar (Esc)" data-icon="x"></button>
           </div>
           <div class="goto-body">
             <div class="find-input-wrap goto-input-wrap">
-              <span id="new-item-icon" class="find-icon" aria-hidden="true">◆</span>
-              <input id="new-item-input" class="find-input" type="text" placeholder="Nombre" spellcheck="false" autocomplete="off" />
+              <span id="new-item-icon" class="find-icon" aria-hidden="true"></span>
+              <input id="new-item-input" aria-label="Nombre" class="find-input" type="text" placeholder="Nombre" spellcheck="false" autocomplete="off" />
             </div>
             <div id="new-item-hint" class="goto-hint">Se creará en la raíz del workspace.</div>
           </div>
@@ -539,13 +536,13 @@
       <div id="rename-overlay" class="modal-overlay hidden">
         <div class="settings-dialog goto-dialog" role="dialog" aria-modal="true" aria-labelledby="rename-title">
           <div class="settings-header">
-            <span id="rename-title" class="settings-title">RENOMBRAR</span>
-            <button id="btn-rename-close" class="icon-btn" title="Cerrar (Esc)">×</button>
+            <span id="rename-title" class="settings-title">Renombrar</span>
+            <button id="btn-rename-close" class="icon-btn" title="Cerrar (Esc)" data-icon="x"></button>
           </div>
           <div class="goto-body">
             <div class="find-input-wrap goto-input-wrap">
-              <span class="find-icon" aria-hidden="true">✎</span>
-              <input id="rename-input" class="find-input" type="text" placeholder="Nuevo nombre" spellcheck="false" autocomplete="off" />
+              <span class="find-icon" aria-hidden="true" data-icon="pencil"></span>
+              <input id="rename-input" aria-label="Nuevo nombre" class="find-input" type="text" placeholder="Nuevo nombre" spellcheck="false" autocomplete="off" />
             </div>
             <div id="rename-hint" class="goto-hint"></div>
           </div>
@@ -562,8 +559,8 @@
       <div id="code-actions-overlay" class="modal-overlay hidden">
         <div class="settings-dialog results-dialog" role="dialog" aria-modal="true" aria-labelledby="code-actions-title">
           <div class="settings-header">
-            <span id="code-actions-title" class="settings-title">ACCIONES RÁPIDAS</span>
-            <button id="btn-code-actions-close" class="icon-btn" title="Cerrar (Esc)">×</button>
+            <span id="code-actions-title" class="settings-title">Acciones rápidas</span>
+            <button id="btn-code-actions-close" class="icon-btn" title="Cerrar (Esc)" data-icon="x"></button>
           </div>
           <div class="results-body">
             <div id="code-actions-count" class="results-count">0 acciones</div>
@@ -581,8 +578,8 @@
       <div id="new-project-overlay" class="modal-overlay hidden">
         <div class="settings-dialog project-dialog" role="dialog" aria-modal="true" aria-labelledby="new-project-title">
           <div class="settings-header">
-            <span id="new-project-title" class="settings-title">CREAR PROYECTO C++</span>
-            <button id="btn-new-project-close" class="icon-btn" title="Cerrar (Esc)">×</button>
+            <span id="new-project-title" class="settings-title">Crear proyecto C++</span>
+            <button id="btn-new-project-close" class="icon-btn" title="Cerrar (Esc)" data-icon="x"></button>
           </div>
           <div class="settings-body project-config-body">
             <label class="settings-field"><span>Nombre del proyecto (y de la carpeta)</span><input id="new-project-name" class="settings-input" type="text" placeholder="mi-proyecto" spellcheck="false" /></label>
@@ -621,8 +618,8 @@
       <div id="project-config-overlay" class="modal-overlay hidden">
         <div class="settings-dialog project-dialog" role="dialog" aria-modal="true" aria-labelledby="project-config-title">
           <div class="settings-header">
-            <span id="project-config-title" class="settings-title">CONFIGURAR PROYECTO C++</span>
-            <button id="btn-project-config-close" class="icon-btn" title="Cerrar (Esc)">×</button>
+            <span id="project-config-title" class="settings-title">Configurar proyecto C++</span>
+            <button id="btn-project-config-close" class="icon-btn" title="Cerrar (Esc)" data-icon="x"></button>
           </div>
           <div class="settings-body project-config-body">
             <div class="project-form-grid">
@@ -669,7 +666,7 @@
             </div>
             <div class="project-targets-header">
               <span>Objetivos (targets)</span>
-              <button id="btn-add-target" type="button" class="btn btn-small">＋ Añadir objetivo</button>
+              <button id="btn-add-target" type="button" class="btn btn-small" data-icon="plus">Añadir objetivo</button>
             </div>
             <div id="project-targets" class="project-targets"></div>
             <label class="settings-field"><span>Argumentos para ejecutar</span><input id="project-run-args" class="settings-input" type="text" placeholder="--verbose 42" spellcheck="false" /></label>
@@ -707,13 +704,13 @@
       <div id="symbol-rename-overlay" class="modal-overlay hidden">
         <div class="settings-dialog goto-dialog" role="dialog" aria-modal="true" aria-labelledby="symbol-rename-title">
           <div class="settings-header">
-            <span id="symbol-rename-title" class="settings-title">RENOMBRAR SÍMBOLO</span>
-            <button id="btn-symbol-rename-close" class="icon-btn" title="Cerrar (Esc)">×</button>
+            <span id="symbol-rename-title" class="settings-title">Renombrar símbolo</span>
+            <button id="btn-symbol-rename-close" class="icon-btn" title="Cerrar (Esc)" data-icon="x"></button>
           </div>
           <div class="goto-body">
             <div class="find-input-wrap goto-input-wrap">
-              <span class="find-icon" aria-hidden="true">✎</span>
-              <input id="symbol-rename-input" class="find-input" type="text" placeholder="Nuevo nombre del símbolo" spellcheck="false" autocomplete="off" />
+              <span class="find-icon" aria-hidden="true" data-icon="pencil"></span>
+              <input id="symbol-rename-input" aria-label="Nuevo nombre del símbolo" class="find-input" type="text" placeholder="Nuevo nombre del símbolo" spellcheck="false" autocomplete="off" />
             </div>
             <div id="symbol-rename-hint" class="goto-hint"></div>
           </div>
@@ -730,18 +727,18 @@
       <div id="project-search-overlay" class="modal-overlay hidden">
         <div class="settings-dialog symbol-dialog" role="dialog" aria-modal="true" aria-labelledby="project-search-title">
           <div class="settings-header">
-            <span id="project-search-title" class="settings-title">BUSCAR Y REEMPLAZAR EN EL PROYECTO</span>
-            <button id="btn-project-search-close" class="icon-btn" title="Cerrar (Esc)">×</button>
+            <span id="project-search-title" class="settings-title">Buscar y reemplazar en el proyecto</span>
+            <button id="btn-project-search-close" class="icon-btn" title="Cerrar (Esc)" data-icon="x"></button>
           </div>
           <div class="goto-body">
             <div class="find-input-wrap goto-input-wrap">
-              <span class="find-icon" aria-hidden="true">⌕</span>
+              <span class="find-icon" aria-hidden="true" data-icon="search"></span>
               <input id="project-search-input" class="find-input" type="text" aria-label="Texto a buscar" placeholder="Buscar texto en todos los archivos" spellcheck="false" autocomplete="off" />
             </div>
             <div class="project-replace-row">
               <div class="find-input-wrap goto-input-wrap">
-                <span class="find-icon" aria-hidden="true">↳</span>
-                <input id="project-replace-input" class="find-input" type="text" aria-label="Texto de reemplazo" placeholder="Reemplazar con..." spellcheck="false" autocomplete="off" />
+                <span class="find-icon" aria-hidden="true" data-icon="corner-down-right"></span>
+                <input id="project-replace-input" class="find-input" type="text" aria-label="Texto de reemplazo" placeholder="Reemplazar con" spellcheck="false" autocomplete="off" />
               </div>
               <button id="btn-project-replace" class="btn btn-small" type="button" title="Reemplazar todas las apariciones en el proyecto" disabled>Reemplazar todo</button>
             </div>
@@ -757,13 +754,13 @@
       <div id="symbol-search-overlay" class="modal-overlay hidden">
         <div class="settings-dialog symbol-dialog" role="dialog" aria-modal="true" aria-labelledby="symbol-search-title">
           <div class="settings-header">
-            <span id="symbol-search-title" class="settings-title">BUSCAR SÍMBOLOS</span>
-            <button id="btn-symbol-search-close" class="icon-btn" title="Cerrar (Esc)">×</button>
+            <span id="symbol-search-title" class="settings-title">Buscar símbolos</span>
+            <button id="btn-symbol-search-close" class="icon-btn" title="Cerrar (Esc)" data-icon="x"></button>
           </div>
           <div class="goto-body">
             <div class="find-input-wrap goto-input-wrap">
-              <span class="find-icon" aria-hidden="true">⌕</span>
-              <input id="symbol-search-input" class="find-input" type="text" placeholder="Escribe para buscar en el workspace (vacío = documento actual)" spellcheck="false" autocomplete="off" />
+              <span class="find-icon" aria-hidden="true" data-icon="search"></span>
+              <input id="symbol-search-input" aria-label="Buscar símbolos" class="find-input" type="text" placeholder="Escribe para buscar en el workspace (vacío = documento actual)" spellcheck="false" autocomplete="off" />
             </div>
             <div id="symbol-search-hint" class="goto-hint">Símbolos del documento activo</div>
             <div id="symbol-search-results" class="symbol-search-results"></div>
@@ -780,8 +777,8 @@
       <div id="lsp-results-overlay" class="modal-overlay hidden">
         <div class="settings-dialog results-dialog" role="dialog" aria-modal="true" aria-labelledby="lsp-results-title">
           <div class="settings-header">
-            <span id="lsp-results-title" class="settings-title">RESULTADOS LSP</span>
-            <button id="btn-lsp-results-close" class="icon-btn" title="Cerrar (Esc)">×</button>
+            <span id="lsp-results-title" class="settings-title">Resultados</span>
+            <button id="btn-lsp-results-close" class="icon-btn" title="Cerrar (Esc)" data-icon="x"></button>
           </div>
           <div class="results-body">
             <div class="results-count" id="lsp-results-count">0 resultados</div>
@@ -799,13 +796,13 @@
       <div id="goto-overlay" class="modal-overlay hidden">
         <div class="settings-dialog goto-dialog" role="dialog" aria-modal="true" aria-labelledby="goto-title">
           <div class="settings-header">
-            <span id="goto-title" class="settings-title">IR A LÍNEA</span>
-            <button id="btn-goto-close" class="icon-btn" title="Cerrar (Esc)">×</button>
+            <span id="goto-title" class="settings-title">Ir a línea</span>
+            <button id="btn-goto-close" class="icon-btn" title="Cerrar (Esc)" data-icon="x"></button>
           </div>
           <div class="goto-body">
             <div class="find-input-wrap goto-input-wrap">
-              <span class="find-icon" aria-hidden="true">#</span>
-              <input id="goto-input" class="find-input" type="text" placeholder="Línea o línea:columna (ej. 25 o 25:8)" spellcheck="false" autocomplete="off" />
+              <span class="find-icon" aria-hidden="true" data-icon="hash"></span>
+              <input id="goto-input" aria-label="Línea o línea:columna" class="find-input" type="text" placeholder="Línea o línea:columna (ej. 25 o 25:8)" spellcheck="false" autocomplete="off" />
             </div>
             <div id="goto-hint" class="goto-hint">Escribe un número de línea entre 1 y 1</div>
           </div>

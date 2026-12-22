@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { basename, dirname } from "./workspace";
+import { icon } from "./icons";
 
 type GitFile = { path: string; original: string | null; index: string; worktree: string; conflict: boolean };
 type GitStatus = {
@@ -162,19 +163,19 @@ export class GitPanel {
     open.addEventListener("click", () => void this.showDiff({ file, staged }));
 
     row.append(open);
-    if (staged) row.append(this.action("−", `Quitar ${file.path} del próximo commit`, () => this.setStaged([file], false)));
+    if (staged) row.append(this.action(icon("minus"), `Quitar ${file.path} del próximo commit`, () => this.setStaged([file], false)));
     else {
-      if (!file.conflict) row.append(this.action("↶", `Descartar los cambios de ${file.path}`, () => this.discard(file)));
-      row.append(this.action("＋", file.conflict ? `Marcar ${file.path} como resuelto` : `Preparar ${file.path}`, () => this.setStaged([file], true)));
+      if (!file.conflict) row.append(this.action(icon("undo-2"), `Descartar los cambios de ${file.path}`, () => this.discard(file)));
+      row.append(this.action(icon("plus"), file.conflict ? `Marcar ${file.path} como resuelto` : `Preparar ${file.path}`, () => this.setStaged([file], true)));
     }
     return row;
   }
 
-  private action(text: string, label: string, fn: () => Promise<void>): HTMLButtonElement {
+  private action(content: string | SVGSVGElement, label: string, fn: () => Promise<void>): HTMLButtonElement {
     const button = document.createElement("button");
     button.type = "button";
     button.className = "git-action";
-    button.textContent = text;
+    button.append(content);
     button.title = label;
     button.setAttribute("aria-label", label);
     button.addEventListener("click", () => void fn());
