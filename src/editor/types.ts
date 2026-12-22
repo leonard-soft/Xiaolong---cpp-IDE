@@ -4,6 +4,10 @@ export type FindMatch = { start: number; end: number };
 export type IndentStyle = "spaces" | "tabs";
 export type LineNumbersMode = "on" | "relative" | "off";
 
+export type UiTheme = "ruby-dark" | "onyx-dark" | "jade-dark" | "jetbrains-light" | "diamond-light";
+export type UiAccent = "ruby" | "emerald" | "sapphire" | "amber" | "violet";
+export type UiDensity = "comfortable" | "compact";
+
 export type EditorSettings = {
   tabSize: number;
   indentStyle: IndentStyle;
@@ -17,6 +21,9 @@ export type EditorSettings = {
   stickyScroll: boolean;
   minimap: boolean;
   inlayHints: boolean;
+  uiTheme: UiTheme;
+  uiAccent: UiAccent;
+  uiDensity: UiDensity;
 };
 
 export type CppSnippetDef = {

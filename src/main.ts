@@ -68,6 +68,7 @@ class EditorApp {
   private snippetsCompartment = new Compartment();
   private wordHighlightCompartment = new Compartment();
   private inlayHintsCompartment = new Compartment();
+  private themeCompartment = new Compartment();
 
   private settingsOverlay = this.mustGet<HTMLElement>("#settings-overlay");
   private commandsOverlay = this.mustGet<HTMLElement>("#commands-overlay");
@@ -75,6 +76,9 @@ class EditorApp {
   private snippetGridEl = this.mustGet<HTMLElement>("#snippet-grid");
   private tabSizeSelect = this.mustGet<HTMLSelectElement>("#setting-tab-size");
   private indentStyleSelect = this.mustGet<HTMLSelectElement>("#setting-indent-style");
+  private uiThemeSelect = this.mustGet<HTMLSelectElement>("#setting-ui-theme");
+  private uiAccentSelect = this.mustGet<HTMLSelectElement>("#setting-ui-accent");
+  private uiDensitySelect = this.mustGet<HTMLSelectElement>("#setting-ui-density");
   private autoIndentCheckbox = this.mustGet<HTMLInputElement>("#setting-auto-indent");
   private autoCloseCheckbox = this.mustGet<HTMLInputElement>("#setting-auto-close");
   private bracketMatchingCheckbox = this.mustGet<HTMLInputElement>("#setting-bracket-matching");
@@ -124,6 +128,7 @@ class EditorApp {
 
   constructor() {
     this.settings = loadSettings();
+    this.applyUiSettings();
     this.syncSettingsControls();
     this.renderSnippetGrid();
     this.stickyScroll = new StickyScroll(this.mustGet<HTMLElement>("#sticky-scroll"));
@@ -131,44 +136,6 @@ class EditorApp {
     this.lsp = new LspClient();
 
     const host = this.mustGet<HTMLElement>("#editor-host");
-    const rubyTheme = EditorView.theme({
-      "&": { height: "100%", backgroundColor: "transparent", color: "#f7eef1", fontSize: "14px" },
-      ".cm-scroller": { fontFamily: '"JetBrains Mono", "Fira Code", "Cascadia Code", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace', lineHeight: "1.6", overflow: "auto" },
-      ".cm-content": { padding: "14px 0", caretColor: "#ff5f93" },
-      ".cm-line": { padding: "0 16px 0 10px" },
-      ".cm-gutters": { backgroundColor: "#160d12", color: "#7f6470", border: "none", borderRight: "1px solid #2a151d", paddingRight: "4px" },
-      ".cm-lineNumbers .cm-gutterElement": { padding: "0 10px 0 14px", minWidth: "48px" },
-      ".cm-activeLineGutter": { backgroundColor: "rgba(215, 38, 91, 0.12)", color: "#ff8eb1" },
-      ".cm-activeLine": { backgroundColor: "rgba(215, 38, 91, 0.07)" },
-      "&.cm-focused .cm-cursor, .cm-cursor": { borderLeftColor: "#ff5f93", borderLeftWidth: "2px" },
-      ".cm-selectionBackground, ::selection": { backgroundColor: "rgba(215, 38, 91, 0.28) !important" },
-      "&.cm-focused .cm-selectionBackground": { backgroundColor: "rgba(215, 38, 91, 0.28) !important" },
-      ".cm-panels": { backgroundColor: "#180d12", color: "#f6e9ec" },
-      ".cm-searchMatch": { backgroundColor: "rgba(242, 198, 160, 0.25)", outline: "1px solid rgba(242, 198, 160, 0.35)" },
-      ".cm-searchMatch.cm-searchMatch-selected": { backgroundColor: "rgba(255, 63, 122, 0.35)" },
-      ".cm-selectionMatch": { backgroundColor: "rgba(215, 38, 91, 0.16)" },
-      ".cm-word-highlight": { backgroundColor: "rgba(242, 198, 160, 0.18)", outline: "1px solid rgba(242, 198, 160, 0.35)", borderRadius: "2px" },
-      "&.cm-focused .cm-matchingBracket, .cm-matchingBracket": { backgroundColor: "rgba(242, 198, 160, 0.22)", outline: "1px solid rgba(242, 198, 160, 0.78)", borderRadius: "2px", color: "#fff6eb" },
-      "&.cm-focused .cm-nonmatchingBracket, .cm-nonmatchingBracket": { backgroundColor: "rgba(255, 63, 122, 0.28)", outline: "1px solid rgba(255, 95, 147, 0.9)", borderRadius: "2px", color: "#ffd9e6" },
-      ".cm-tooltip": { backgroundColor: "#1a0f13", border: "1px solid #3a1a24", color: "#f6e9ec" },
-      ".cm-tooltip.cm-tooltip-autocomplete": { backgroundColor: "#1a0f13", border: "1px solid #4a1f2e", borderRadius: "10px", boxShadow: "0 16px 36px rgba(0, 0, 0, 0.5)", overflow: "hidden" },
-      ".cm-tooltip.cm-tooltip-autocomplete > ul": { fontFamily: '"JetBrains Mono", "Fira Code", "Cascadia Code", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace', padding: "4px" },
-      ".cm-tooltip.cm-tooltip-autocomplete > ul > li": { padding: "5px 8px", borderRadius: "6px", color: "#f6e9ec" },
-      ".cm-tooltip.cm-tooltip-autocomplete > ul > li[aria-selected]": { backgroundColor: "rgba(215, 38, 91, 0.28)", color: "#fff4f7", outline: "1px solid rgba(255, 95, 147, 0.45)" },
-      ".cm-completionMatchedText": { color: "#f2c6a0", fontWeight: "700", textDecoration: "none" },
-      ".cm-completionDetail": { color: "#b997a3", fontSize: "11px", marginLeft: "10px" },
-      ".cm-tooltip.cm-completionInfo": { backgroundColor: "#150b0f", border: "1px solid #4a1f2e", borderRadius: "10px", padding: "8px 10px", color: "#e8d4dc" },
-      ".cm-snippetField": { backgroundColor: "rgba(242, 198, 160, 0.16)", outline: "1px solid rgba(242, 198, 160, 0.55)", borderRadius: "3px" },
-      ".cm-snippetFieldPosition": { borderLeft: "2px dotted #f2c6a0" },
-      ".cm-foldGutter .cm-gutterElement": { padding: "0 6px", color: "#a07b88" },
-      ".cm-foldMarker": { display: "inline-block", lineHeight: "1", transition: "color 0.15s ease, transform 0.15s ease" },
-      ".cm-foldGutter .cm-gutterElement:hover .cm-foldMarker": { color: "#ff8eb1" },
-      ".cm-foldMarker.is-closed": { color: "#f2c6a0" },
-      ".cm-foldPlaceholder": { backgroundColor: "rgba(215, 38, 91, 0.16)", border: "1px solid rgba(215, 38, 91, 0.45)", color: "#f2c6a0", borderRadius: "4px", margin: "0 4px", padding: "0 6px", fontSize: "12px", cursor: "pointer" },
-      ".cm-foldPlaceholder:hover": { backgroundColor: "rgba(215, 38, 91, 0.28)", borderColor: "rgba(255, 95, 147, 0.75)", color: "#fff4e6" },
-      ".cm-cursorLayer .cm-cursor-secondary": { borderLeftColor: "#ff8fb0", borderLeftWidth: "2px" },
-      ".cm-selectionLayer .cm-selectionBackground": { backgroundColor: "rgba(215, 38, 91, 0.28)" },
-    }, { dark: true });
 
     const updateListener = EditorView.updateListener.of((update) => {
       const foldChanged = update.startState.field(foldState, false) !== update.state.field(foldState, false);
@@ -218,7 +185,7 @@ class EditorApp {
             ...BASE_DEFAULT_KEYMAP, ...historyKeymap, ...searchKeymap, indentWithTab,
           ]),
           EditorView.clickAddsSelectionRange.of((e) => e.altKey),
-          EditorView.lineWrapping, rubyTheme, updateListener,
+          EditorView.lineWrapping, this.themeCompartment.of(this.editorThemeExtension()), updateListener,
         ],
       }),
       parent: host,
@@ -1076,8 +1043,88 @@ class EditorApp {
     const run = (view: EditorView): boolean => { const command = this.settings.autoIndent ? insertNewlineAndIndent : insertNewline; return command({ state: view.state, dispatch: view.dispatch }); };
     return keymap.of([{ key: "Enter", run, shift: run }]);
   }
+
+  private isDarkTheme(): boolean {
+    return this.settings.uiTheme !== "jetbrains-light" && this.settings.uiTheme !== "diamond-light";
+  }
+
+  private editorThemeExtension(): Extension {
+    const dark = this.isDarkTheme();
+    const palette = {
+      "ruby-dark":   { bg: "#140b0f", gutter: "#160d12", gutterText: "#7f6470", line: "#2a151d", caret: "#ff5f93", activeGutter: "rgba(215,38,91,0.12)", activeGutterText: "#ff8eb1", activeLine: "rgba(215,38,91,0.07)", sel: "rgba(215,38,91,0.28)", panel: "#180d12", panelBorder: "#3a1a24", tooltip: "#1a0f13", tooltipSel: "rgba(215,38,91,0.28)", match: "rgba(242,198,160,0.22)", matchOutline: "rgba(242,198,160,0.78)" },
+      "onyx-dark":   { bg: "#14171b", gutter: "#171a1f", gutterText: "#7f8894", line: "#2a2f38", caret: "#8ecbff", activeGutter: "rgba(120,160,220,0.14)", activeGutterText: "#c9d8ea", activeLine: "rgba(120,160,220,0.07)", sel: "rgba(120,160,220,0.28)", panel: "#181c22", panelBorder: "#343b46", tooltip: "#1a1f27", tooltipSel: "rgba(120,160,220,0.26)", match: "rgba(170,200,255,0.18)", matchOutline: "rgba(170,200,255,0.65)" },
+      "jade-dark":   { bg: "#0f1715", gutter: "#111b18", gutterText: "#6f8a83", line: "#1f332d", caret: "#7ee2b8", activeGutter: "rgba(64,190,140,0.14)", activeGutterText: "#a7f0d2", activeLine: "rgba(64,190,140,0.08)", sel: "rgba(64,190,140,0.26)", panel: "#13201d", panelBorder: "#26423a", tooltip: "#14221f", tooltipSel: "rgba(64,190,140,0.24)", match: "rgba(170,240,210,0.18)", matchOutline: "rgba(126,226,184,0.7)" },
+      "jetbrains-light": { bg: "#ffffff", gutter: "#f5f6f8", gutterText: "#7a7f87", line: "#dfe3ea", caret: "#2b7fff", activeGutter: "rgba(43,127,255,0.10)", activeGutterText: "#2b5ea8", activeLine: "rgba(43,127,255,0.06)", sel: "rgba(43,127,255,0.20)", panel: "#f7f8fa", panelBorder: "#d6dbe3", tooltip: "#ffffff", tooltipSel: "rgba(43,127,255,0.14)", match: "rgba(255,214,102,0.35)", matchOutline: "rgba(215,160,40,0.75)" },
+      "diamond-light": { bg: "#f7fcff", gutter: "#eef7fc", gutterText: "#6f8a99", line: "#d6e8f2", caret: "#1a9bd7", activeGutter: "rgba(26,155,215,0.10)", activeGutterText: "#1f6f97", activeLine: "rgba(26,155,215,0.06)", sel: "rgba(26,155,215,0.20)", panel: "#f2f9fd", panelBorder: "#cfe3ee", tooltip: "#ffffff", tooltipSel: "rgba(26,155,215,0.14)", match: "rgba(140,220,255,0.28)", matchOutline: "rgba(26,155,215,0.65)" },
+    }[this.settings.uiTheme];
+
+    const accentMap = {
+      ruby:    { main: "#d7265b", soft: palette.sel },
+      emerald: { main: "#2f9e72", soft: "rgba(47,158,114,0.24)" },
+      sapphire:{ main: "#2b7fff", soft: "rgba(43,127,255,0.22)" },
+      amber:   { main: "#d08a1f", soft: "rgba(208,138,31,0.24)" },
+      violet:  { main: "#8b5cf6", soft: "rgba(139,92,246,0.24)" },
+    }[this.settings.uiAccent];
+    const sel = this.settings.uiAccent === "ruby" ? palette.sel : accentMap.soft;
+    const caret = this.settings.uiAccent === "ruby" ? palette.caret : accentMap.main;
+
+    const theme = EditorView.theme({
+      "&": { height: "100%", backgroundColor: "transparent", color: dark ? "#eef2f6" : "#1f2a33", fontSize: "14px" },
+      ".cm-scroller": { fontFamily: '"JetBrains Mono", "Fira Code", "Cascadia Code", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace', lineHeight: "1.65", overflow: "auto" },
+      ".cm-content": { padding: "14px 0", caretColor: caret },
+      ".cm-line": { padding: "0 16px 0 10px" },
+      ".cm-gutters": { backgroundColor: palette.gutter, color: palette.gutterText, border: "none", borderRight: `1px solid ${palette.line}`, paddingRight: "4px" },
+      ".cm-lineNumbers .cm-gutterElement": { padding: "0 10px 0 14px", minWidth: "48px" },
+      ".cm-activeLineGutter": { backgroundColor: palette.activeGutter, color: palette.activeGutterText },
+      ".cm-activeLine": { backgroundColor: palette.activeLine },
+      "&.cm-focused .cm-cursor, .cm-cursor": { borderLeftColor: caret, borderLeftWidth: "2px" },
+      ".cm-selectionBackground, ::selection": { backgroundColor: `${sel} !important` },
+      "&.cm-focused .cm-selectionBackground": { backgroundColor: `${sel} !important` },
+      ".cm-panels": { backgroundColor: palette.panel, color: dark ? "#eef2f6" : "#1f2a33", borderBottom: `1px solid ${palette.panelBorder}` },
+      ".cm-searchMatch": { backgroundColor: "rgba(242, 198, 160, 0.25)", outline: "1px solid rgba(242, 198, 160, 0.35)" },
+      ".cm-searchMatch.cm-searchMatch-selected": { backgroundColor: sel },
+      ".cm-selectionMatch": { backgroundColor: sel },
+      ".cm-word-highlight": { backgroundColor: palette.match, outline: `1px solid ${palette.matchOutline}`, borderRadius: "2px" },
+      "&.cm-focused .cm-matchingBracket, .cm-matchingBracket": { backgroundColor: palette.match, outline: `1px solid ${palette.matchOutline}`, borderRadius: "2px" },
+      "&.cm-focused .cm-nonmatchingBracket, .cm-nonmatchingBracket": { backgroundColor: "rgba(255, 95, 147, 0.20)", outline: "1px solid rgba(255, 95, 147, 0.7)", borderRadius: "2px" },
+      ".cm-tooltip": { backgroundColor: palette.tooltip, border: `1px solid ${palette.panelBorder}`, color: dark ? "#eef2f6" : "#1f2a33" },
+      ".cm-tooltip.cm-tooltip-autocomplete": { backgroundColor: palette.tooltip, border: `1px solid ${palette.panelBorder}`, borderRadius: "10px", boxShadow: dark ? "0 16px 36px rgba(0,0,0,0.45)" : "0 10px 24px rgba(20,30,40,0.12)", overflow: "hidden" },
+      ".cm-tooltip.cm-tooltip-autocomplete > ul": { fontFamily: '"JetBrains Mono", "Fira Code", "Cascadia Code", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace', padding: "4px" },
+      ".cm-tooltip.cm-tooltip-autocomplete > ul > li": { padding: "5px 8px", borderRadius: "6px" },
+      ".cm-tooltip.cm-tooltip-autocomplete > ul > li[aria-selected]": { backgroundColor: palette.tooltipSel, outline: `1px solid ${palette.panelBorder}` },
+      ".cm-completionMatchedText": { color: accentMap.main, fontWeight: "700", textDecoration: "none" },
+      ".cm-completionDetail": { color: dark ? "#aeb8c4" : "#667584", fontSize: "11px", marginLeft: "10px" },
+      ".cm-tooltip.cm-completionInfo": { backgroundColor: palette.tooltip, border: `1px solid ${palette.panelBorder}`, borderRadius: "10px", padding: "8px 10px" },
+      ".cm-snippetField": { backgroundColor: palette.match, outline: `1px solid ${palette.matchOutline}`, borderRadius: "3px" },
+      ".cm-snippetFieldPosition": { borderLeft: `2px dotted ${accentMap.main}` },
+      ".cm-foldGutter .cm-gutterElement": { padding: "0 6px", color: palette.gutterText },
+      ".cm-foldMarker": { display: "inline-block", lineHeight: "1" },
+      ".cm-foldMarker.is-closed": { color: accentMap.main },
+      ".cm-foldPlaceholder": { backgroundColor: sel, border: `1px solid ${palette.panelBorder}`, color: accentMap.main, borderRadius: "4px", margin: "0 4px", padding: "0 6px", fontSize: "12px", cursor: "pointer" },
+    }, { dark });
+
+    return theme;
+  }
+  private applyUiSettings(): void {
+    document.body.dataset.theme = this.settings.uiTheme;
+    document.body.dataset.accent = this.settings.uiAccent;
+    document.body.dataset.density = this.settings.uiDensity;
+  }
+
   private applySettings(status?: string): void {
-    this.view.dispatch({ effects: [this.indentCompartment.reconfigure(this.indentExtensions()), this.enterKeymapCompartment.reconfigure(this.enterKeymapExtension()), this.bracketCompartment.reconfigure(this.bracketExtensions()), this.bracketMatchingCompartment.reconfigure(this.bracketMatchingExtensions()), this.commentCompartment.reconfigure(this.commentExtensions()), this.foldingCompartment.reconfigure(this.foldingExtensions()), this.snippetsCompartment.reconfigure(this.snippetsExtensions()), this.wordHighlightCompartment.reconfigure(this.wordHighlightExtensions()), this.inlayHintsCompartment.reconfigure(this.inlayHintsExtensions())] });
+    this.applyUiSettings();
+    this.view.dispatch({ effects: [
+      this.indentCompartment.reconfigure(this.indentExtensions()),
+      this.enterKeymapCompartment.reconfigure(this.enterKeymapExtension()),
+      this.bracketCompartment.reconfigure(this.bracketExtensions()),
+      this.bracketMatchingCompartment.reconfigure(this.bracketMatchingExtensions()),
+      this.commentCompartment.reconfigure(this.commentExtensions()),
+      this.foldingCompartment.reconfigure(this.foldingExtensions()),
+      this.snippetsCompartment.reconfigure(this.snippetsExtensions()),
+      this.wordHighlightCompartment.reconfigure(this.wordHighlightExtensions()),
+      this.inlayHintsCompartment.reconfigure(this.inlayHintsExtensions()),
+      this.themeCompartment.reconfigure(this.editorThemeExtension()),
+    ] });
     this.syncSettingsControls(); saveSettings(this.settings); this.applyVisualSettings();
     this.scheduleInlayHints(150);
     if (status) this.setStatus(status);
@@ -1109,6 +1156,9 @@ class EditorApp {
 
   private syncSettingsControls(): void {
     this.tabSizeSelect.value = String(this.settings.tabSize); this.indentStyleSelect.value = this.settings.indentStyle;
+    this.uiThemeSelect.value = this.settings.uiTheme;
+    this.uiAccentSelect.value = this.settings.uiAccent;
+    this.uiDensitySelect.value = this.settings.uiDensity;
     this.autoIndentCheckbox.checked = this.settings.autoIndent; this.autoCloseCheckbox.checked = this.settings.autoCloseBrackets;
     this.bracketMatchingCheckbox.checked = this.settings.bracketMatching; this.quickCommentsCheckbox.checked = this.settings.quickComments;
     this.codeFoldingCheckbox.checked = this.settings.codeFolding; this.snippetsCheckbox.checked = this.settings.snippets;
@@ -1187,6 +1237,9 @@ class EditorApp {
 
     this.tabSizeSelect.addEventListener("change", () => { const v = Number(this.tabSizeSelect.value); if (!ALLOWED_TAB_SIZES.some((s) => s === v)) return; this.settings.tabSize = v; this.applySettings(`Tamaño de tabulación: ${v}`); });
     this.indentStyleSelect.addEventListener("change", () => { this.settings.indentStyle = this.indentStyleSelect.value === "tabs" ? "tabs" : "spaces"; this.applySettings(this.settings.indentStyle === "tabs" ? "Indentación con tabulaciones" : "Indentación con espacios"); });
+    this.uiThemeSelect.addEventListener("change", () => { this.settings.uiTheme = this.uiThemeSelect.value as EditorSettings["uiTheme"]; this.applySettings(`Tema: ${this.uiThemeSelect.selectedOptions[0]?.textContent ?? this.settings.uiTheme}`); });
+    this.uiAccentSelect.addEventListener("change", () => { this.settings.uiAccent = this.uiAccentSelect.value as EditorSettings["uiAccent"]; this.applySettings(`Acento: ${this.uiAccentSelect.selectedOptions[0]?.textContent ?? this.settings.uiAccent}`); });
+    this.uiDensitySelect.addEventListener("change", () => { this.settings.uiDensity = this.uiDensitySelect.value as EditorSettings["uiDensity"]; this.applySettings(`Densidad: ${this.uiDensitySelect.selectedOptions[0]?.textContent ?? this.settings.uiDensity}`); });
     this.autoIndentCheckbox.addEventListener("change", () => { this.settings.autoIndent = this.autoIndentCheckbox.checked; this.applySettings(this.settings.autoIndent ? "Auto-indentación activada" : "Auto-indentación desactivada"); });
     this.autoCloseCheckbox.addEventListener("change", () => { this.settings.autoCloseBrackets = this.autoCloseCheckbox.checked; this.applySettings(this.settings.autoCloseBrackets ? "Auto-cierre de corchetes activado" : "Auto-cierre de corchetes desactivado"); });
     this.bracketMatchingCheckbox.addEventListener("change", () => { this.settings.bracketMatching = this.bracketMatchingCheckbox.checked; this.applySettings(this.settings.bracketMatching ? "Coincidencia de brackets activada" : "Coincidencia de brackets desactivada"); });

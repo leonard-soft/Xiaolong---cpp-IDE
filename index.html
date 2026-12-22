@@ -190,13 +190,34 @@
               <span class="settings-help">Carácter insertado por Tab y por la auto-indentación.</span>
             </div>
             <div class="settings-field">
-              <label for="setting-line-numbers">Números de línea</label>
-              <select id="setting-line-numbers" class="settings-select">
-                <option value="on">Activados</option>
-                <option value="relative">Relativos</option>
-                <option value="off">Ocultos</option>
+              <label for="setting-ui-theme">Tema</label>
+              <select id="setting-ui-theme" class="settings-select">
+                <option value="ruby-dark">Ruby Dark (actual)</option>
+                <option value="onyx-dark">Onyx Dark</option>
+                <option value="jade-dark">Jade / Esmeralda</option>
+                <option value="jetbrains-light">JetBrains Light (corporativo)</option>
+                <option value="diamond-light">Diamond Light (celeste)</option>
               </select>
-              <span class="settings-help">Muestra numeración absoluta, relativa al cursor u oculta el margen.</span>
+              <span class="settings-help">Cambia colores de la UI y del editor al instante.</span>
+            </div>
+            <div class="settings-field">
+              <label for="setting-ui-accent">Acento</label>
+              <select id="setting-ui-accent" class="settings-select">
+                <option value="ruby">Ruby</option>
+                <option value="emerald">Esmeralda</option>
+                <option value="sapphire">Zafiro</option>
+                <option value="amber">Ámbar</option>
+                <option value="violet">Violeta</option>
+              </select>
+              <span class="settings-help">Color de énfasis para botones, selección y foco.</span>
+            </div>
+            <div class="settings-field">
+              <label for="setting-ui-density">Densidad</label>
+              <select id="setting-ui-density" class="settings-select">
+                <option value="comfortable">Cómoda</option>
+                <option value="compact">Compacta</option>
+              </select>
+              <span class="settings-help">Ajusta espaciado de paneles y controles.</span>
             </div>
             <label class="settings-check">
               <input id="setting-auto-indent" type="checkbox" checked />

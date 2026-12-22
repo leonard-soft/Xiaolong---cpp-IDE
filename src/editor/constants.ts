@@ -16,6 +16,9 @@ export const DEFAULT_SETTINGS: EditorSettings = {
   stickyScroll: true,
   minimap: false,
   inlayHints: true,
+  uiTheme: "ruby-dark",
+  uiAccent: "ruby",
+  uiDensity: "comfortable",
 };
 
 export const CPP_SNIPPETS: CppSnippetDef[] = [

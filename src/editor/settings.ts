@@ -18,6 +18,13 @@ export function loadSettings(): EditorSettings {
         ? parsed.indentStyle
         : DEFAULT_SETTINGS.indentStyle;
 
+    const uiThemeValues = ["ruby-dark", "onyx-dark", "jade-dark", "jetbrains-light", "diamond-light"] as const;
+    const uiAccentValues = ["ruby", "emerald", "sapphire", "amber", "violet"] as const;
+    const uiDensityValues = ["comfortable", "compact"] as const;
+    const uiTheme = uiThemeValues.includes(parsed.uiTheme as any) ? (parsed.uiTheme as EditorSettings["uiTheme"]) : DEFAULT_SETTINGS.uiTheme;
+    const uiAccent = uiAccentValues.includes(parsed.uiAccent as any) ? (parsed.uiAccent as EditorSettings["uiAccent"]) : DEFAULT_SETTINGS.uiAccent;
+    const uiDensity = uiDensityValues.includes(parsed.uiDensity as any) ? (parsed.uiDensity as EditorSettings["uiDensity"]) : DEFAULT_SETTINGS.uiDensity;
+
     return {
       tabSize,
       indentStyle,
@@ -40,6 +47,9 @@ export function loadSettings(): EditorSettings {
       minimap: typeof parsed.minimap === "boolean" ? parsed.minimap : DEFAULT_SETTINGS.minimap,
       inlayHints:
         typeof parsed.inlayHints === "boolean" ? parsed.inlayHints : DEFAULT_SETTINGS.inlayHints,
+      uiTheme,
+      uiAccent,
+      uiDensity,
     };
   } catch {
     return { ...DEFAULT_SETTINGS };
