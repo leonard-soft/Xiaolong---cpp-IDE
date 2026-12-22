@@ -55,6 +55,7 @@ pub fn run() {
             git::git_init,
             search::project_list_files,
             search::project_search,
+            search::project_replace,
             terminal::terminal_open,
             terminal::terminal_input,
             terminal::terminal_resize,
@@ -77,7 +78,8 @@ pub fn run() {
             lsp::lsp_code_actions,
             lsp::lsp_execute_command,
             lsp::lsp_inlay_hints,
-            lsp::lsp_format
+            lsp::lsp_format,
+            lsp::lsp_signature_help
         ])
         .build(tauri::generate_context!())
         .expect("error while running tauri application")

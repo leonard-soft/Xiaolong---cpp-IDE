@@ -319,6 +319,10 @@
               <input id="setting-inlay-hints" type="checkbox" checked />
               <span><strong>Inlay hints (clangd)</strong><small>Muestra tipos inferidos y nombres de parámetros junto al código.</small></span>
             </label>
+            <label class="settings-check">
+              <input id="setting-auto-save" type="checkbox" />
+              <span><strong>Autoguardado</strong><small>Guarda los cambios un segundo después de dejar de escribir.</small></span>
+            </label>
           </div>
           <div class="settings-footer">
             <span class="settings-note">Los cambios se aplican al instante y se guardan automáticamente.</span>
@@ -379,6 +383,7 @@
               <li><kbd>Ctrl</kbd>+<kbd>P</kbd> <span>Abrir archivo por nombre</span></li>
               <li><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd> <span>Buscar en el proyecto</span></li>
               <li><kbd>Shift</kbd>+<kbd>Alt</kbd>+<kbd>F</kbd> <span>Formatear documento</span></li>
+              <li><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Espacio</kbd> <span>Ayuda de parámetros</span></li>
               <li><kbd>Ctrl</kbd>+<kbd>J</kbd> <span>Mostrar / ocultar terminal</span></li>
               <li><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>G</kbd> <span>Panel Git</span></li>
               <li><kbd>F1</kbd> <span>Mostrar / ocultar comandos</span></li>
@@ -652,13 +657,20 @@
       <div id="project-search-overlay" class="modal-overlay hidden">
         <div class="settings-dialog symbol-dialog" role="dialog" aria-modal="true" aria-labelledby="project-search-title">
           <div class="settings-header">
-            <span id="project-search-title" class="settings-title">BUSCAR EN EL PROYECTO</span>
+            <span id="project-search-title" class="settings-title">BUSCAR Y REEMPLAZAR EN EL PROYECTO</span>
             <button id="btn-project-search-close" class="icon-btn" title="Cerrar (Esc)">×</button>
           </div>
           <div class="goto-body">
             <div class="find-input-wrap goto-input-wrap">
               <span class="find-icon" aria-hidden="true">⌕</span>
               <input id="project-search-input" class="find-input" type="text" aria-label="Texto a buscar" placeholder="Buscar texto en todos los archivos" spellcheck="false" autocomplete="off" />
+            </div>
+            <div class="project-replace-row">
+              <div class="find-input-wrap goto-input-wrap">
+                <span class="find-icon" aria-hidden="true">↳</span>
+                <input id="project-replace-input" class="find-input" type="text" aria-label="Texto de reemplazo" placeholder="Reemplazar con..." spellcheck="false" autocomplete="off" />
+              </div>
+              <button id="btn-project-replace" class="btn btn-small" type="button" title="Reemplazar todas las apariciones en el proyecto" disabled>Reemplazar todo</button>
             </div>
             <label class="settings-check"><input id="project-search-case" type="checkbox" /><span>Distinguir mayúsculas y minúsculas</span></label>
             <div id="project-search-hint" class="goto-hint" aria-live="polite"></div>

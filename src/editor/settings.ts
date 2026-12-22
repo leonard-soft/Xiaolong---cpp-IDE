@@ -47,6 +47,7 @@ export function loadSettings(): EditorSettings {
       minimap: typeof parsed.minimap === "boolean" ? parsed.minimap : DEFAULT_SETTINGS.minimap,
       inlayHints:
         typeof parsed.inlayHints === "boolean" ? parsed.inlayHints : DEFAULT_SETTINGS.inlayHints,
+      autoSave: typeof parsed.autoSave === "boolean" ? parsed.autoSave : DEFAULT_SETTINGS.autoSave,
       uiTheme,
       uiAccent,
       uiDensity,

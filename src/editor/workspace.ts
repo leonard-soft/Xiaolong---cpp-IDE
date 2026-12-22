@@ -119,5 +119,5 @@ export function isTextLike(path: string): boolean {
   const name = basename(path);
   if (name === "Makefile" || name === "makefile" || name === "GNUmakefile") return true;
   const ext = extname(path);
-  return [".cpp",".cc",".cxx",".hpp",".hh",".hxx",".c",".h",".rs",".ts",".tsx",".js",".jsx",".json",".html",".css",".md",".toml",".txt",".yml",".yaml",".xml",".svg",".gitignore",".lock",".cfg",".ini",".py",".java",".go"].includes(ext) || name.startsWith(".");
+  return [".cpp",".cc",".cxx",".hpp",".hh",".hxx",".c",".h",".rs",".ts",".tsx",".js",".jsx",".json",".html",".css",".md",".toml",".txt",".yml",".yaml",".xml",".svg",".gitignore",".lock",".cfg",".ini",".py",".java",".go",".cmake",".sh",".ipp",".inl",".tpp"].includes(ext) || name.startsWith(".");
 }

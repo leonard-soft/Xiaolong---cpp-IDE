@@ -150,6 +150,11 @@ export function renderDiagnosticsPanel(diagnostics: LspDiagnostic[]): string {
   return parts.join(", ");
 }
 
+export type LspSignatureHelp = {
+  signatures: Array<{ label: string; active: [number, number] | null }>;
+  active: number;
+};
+
 function pathToUri(path: string): string {
   const normalized = path.replace(/\\/g, "/");
   if (normalized.startsWith("file://")) return normalized;
@@ -383,6 +388,15 @@ export class LspClient {
       })) ?? [];
     } catch {
       return [];
+    }
+  }
+
+  async signatureHelp(pos: { line: number; character: number }): Promise<LspSignatureHelp | null> {
+    if (!this.started || !this.ready || !this.uri) return null;
+    try {
+      return await invoke<LspSignatureHelp | null>("lsp_signature_help", { uri: this.uri, ...pos });
+    } catch {
+      return null;
     }
   }
 

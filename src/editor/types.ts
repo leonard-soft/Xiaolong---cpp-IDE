@@ -21,6 +21,7 @@ export type EditorSettings = {
   stickyScroll: boolean;
   minimap: boolean;
   inlayHints: boolean;
+  autoSave: boolean;
   uiTheme: UiTheme;
   uiAccent: UiAccent;
   uiDensity: UiDensity;

@@ -16,6 +16,7 @@ export const DEFAULT_SETTINGS: EditorSettings = {
   stickyScroll: true,
   minimap: false,
   inlayHints: true,
+  autoSave: false,
   uiTheme: "ruby-dark",
   uiAccent: "ruby",
   uiDensity: "comfortable",

@@ -6,6 +6,7 @@ import { defaultKeymap, history, historyKeymap, indentWithTab, insertNewline, in
 import { acceptCompletion, autocompletion, closeBrackets, closeBracketsKeymap } from "@codemirror/autocomplete";
 import { searchKeymap, highlightSelectionMatches } from "@codemirror/search";
 import { cpp } from "@codemirror/lang-cpp";
+import { oneDarkHighlightStyle } from "@codemirror/theme-one-dark";
 import { bracketMatching, codeFolding, foldAll, foldCode, foldGutter, foldState, unfoldAll, unfoldCode, indentOnInput, indentUnit, syntaxHighlighting, defaultHighlightStyle } from "@codemirror/language";
 
 import { ALLOWED_TAB_SIZES, CPP_SNIPPETS, DEFAULT_SETTINGS } from "./editor/constants";
@@ -25,6 +26,8 @@ import {
 import { onTaskOutput, runTask, sendTaskInput, stopTask, type TaskId, type TaskOutputEvent } from "./editor/taskRunner";
 import { ProblemCollector, resolveProblemPath, type Problem } from "./editor/problemMatchers";
 import { GitPanel } from "./editor/gitPanel";
+import { isCppPath, languageExtension } from "./editor/languages";
+import { signatureHelpExtension } from "./editor/signatureHelp";
 import { listProjectFiles, ProjectSearch, relativePath } from "./editor/projectSearch";
 import { loadSession, saveSession } from "./editor/session";
 import { TerminalPanel } from "./editor/terminal";
@@ -68,6 +71,9 @@ class EditorApp {
   private terminal: TerminalPanel;
   private projectSearch: ProjectSearch;
   private git: GitPanel;
+  private autoSaveTimer: number | null = null;
+  private languageCompartment = new Compartment();
+  private highlightCompartment = new Compartment();
   private historyCompartment = new Compartment();
   private indentCompartment = new Compartment();
   private enterKeymapCompartment = new Compartment();
@@ -98,6 +104,7 @@ class EditorApp {
   private wordHighlightCheckbox = this.mustGet<HTMLInputElement>("#setting-word-highlight");
   private stickyScrollCheckbox = this.mustGet<HTMLInputElement>("#setting-sticky-scroll");
   private minimapCheckbox = this.mustGet<HTMLInputElement>("#setting-minimap");
+  private autoSaveCheckbox = this.mustGet<HTMLInputElement>("#setting-auto-save");
   private inlayHintsCheckbox = this.mustGet<HTMLInputElement>("#setting-inlay-hints");
 
   private findBar = this.mustGet<HTMLElement>("#find-bar");
@@ -155,7 +162,12 @@ class EditorApp {
     );
     this.projectSearch = new ProjectSearch(
       this.mustGet<HTMLElement>("#project-search-overlay"),
-      (path, line, character) => void this.navigateToUri(path, line, character),
+      {
+        openMatch: (path, line, character) => void this.navigateToUri(path, line, character),
+        confirm: (message) => confirm(message),
+        unsavedFiles: () => this.unsavedFiles(),
+        onFilesChanged: async () => { await this.syncOpenFilesFromDisk(); await this.git.refresh(); },
+      },
     );
     this.git = new GitPanel(this.mustGet<HTMLElement>("#sidebar-git"), this.mustGet<HTMLElement>("#diff-panel"), {
       root: () => this.workspaceRoot,
@@ -183,6 +195,7 @@ class EditorApp {
         this.lsp.scheduleChange(update.state.doc.toString());
         this.scheduleInlayHints();
         this.scheduleOutlineRefresh();
+        this.scheduleAutoSave();
       }
       if (update.geometryChanged || update.docChanged || update.viewportChanged) {
         this.stickyScroll.update();
@@ -207,7 +220,8 @@ class EditorApp {
           this.inlayHintsCompartment.of(this.inlayHintsExtensions()),
           diagnosticsField, ...lspHoverExtension(this.lsp),
           this.historyCompartment.of(history()), highlightActiveLine(), highlightSelectionMatches(),
-          cpp(), syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
+          this.languageCompartment.of(cpp()), this.highlightCompartment.of(this.highlightExtension()),
+          signatureHelpExtension(this.lsp),
           this.enterKeymapCompartment.of(this.enterKeymapExtension()),
           this.commentCompartment.of(this.commentExtensions()),
           keymap.of([
@@ -707,6 +721,7 @@ class EditorApp {
     this.refreshFindMatches({ preserveActive: false, reveal: false });
     this.updateStatus();
     void this.refreshOutline();
+    void this.loadLanguage(next.path);
     // LSP open (only for C/C++/headers)
     const ext = extname(next.path);
     const lspLangs = [".c", ".h", ".cpp", ".cc", ".cxx", ".hpp", ".hh", ".hxx"];
@@ -794,9 +809,10 @@ class EditorApp {
     const active = this.getActiveFile();
     if (!active) { this.setStatus("No hay archivo activo para guardar"); return; }
     active.content = this.view.state.doc.toString();
+    const content = active.content;
     try {
-      await writeFile(active.path, active.content);
-      active.savedContent = active.content;
+      await writeFile(active.path, content);
+      active.savedContent = content;
       void this.git.refresh();
       this.syncDirty();
       this.renderTabs();
@@ -805,6 +821,32 @@ class EditorApp {
     } catch (err) {
       this.setStatus(`Error al guardar: ${String(err)}`);
     }
+  }
+
+  private scheduleAutoSave(): void {
+    if (this.autoSaveTimer !== null) window.clearTimeout(this.autoSaveTimer);
+    this.autoSaveTimer = null;
+    if (!this.settings.autoSave || this.unsavedFiles().length === 0) return;
+    this.autoSaveTimer = window.setTimeout(() => { this.autoSaveTimer = null; void this.autoSave(); }, 1000);
+  }
+
+  private async autoSave(): Promise<void> {
+    for (const file of this.openFiles.filter((f) => f.content !== f.savedContent)) {
+      const content = file.content;
+      try {
+        // Nunca pisa sin preguntar lo que otro programa escribió.
+        if (await readFile(file.path) !== file.savedContent) {
+          this.setStatus(`Autoguardado en pausa: "${file.name}" cambió en disco. Guarda con Ctrl+S para sobrescribirlo`);
+          continue;
+        }
+        await writeFile(file.path, content);
+        file.savedContent = content;
+      } catch (err) {
+        this.setStatus(`No se pudo autoguardar ${file.name}: ${String(err)}`);
+      }
+    }
+    this.syncDirty();
+    void this.git.refresh();
   }
 
   private unsavedFiles(): string[] {
@@ -897,7 +939,7 @@ class EditorApp {
       { id: "goto-line", label: "Ir a línea", category: "Editor", shortcut: "Ctrl+G", run: () => { /* handled by command dispatch in CM; focus hint */ this.setStatus("Usa Ctrl+G en el editor"); this.view.focus(); } },
       { id: "format", label: "Formatear documento", category: "Editor", shortcut: "Shift+Alt+F", run: () => void this.formatDocument() },
       { id: "quick-open", label: "Abrir archivo por nombre", category: "Archivo", shortcut: "Ctrl+P", run: () => void this.openQuickOpen() },
-      { id: "project-search", label: "Buscar en el proyecto", category: "Proyecto", shortcut: "Ctrl+Shift+F", run: () => this.openProjectSearch() },
+      { id: "project-search", label: "Buscar y reemplazar en el proyecto", category: "Proyecto", shortcut: "Ctrl+Shift+F", run: () => this.openProjectSearch() },
       { id: "git-panel", label: "Mostrar panel Git", category: "Git", shortcut: "Ctrl+Shift+G", run: () => this.showSidebar("git") },
       { id: "git-branch", label: "Cambiar de rama", category: "Git", run: () => { this.showSidebar("git"); void this.git.chooseBranch(); } },
       { id: "toggle-terminal", label: "Mostrar / ocultar terminal", category: "Vista", shortcut: "Ctrl+J", run: () => this.toggleTerminal() },
@@ -1150,7 +1192,7 @@ class EditorApp {
   private snippetsExtensions(): Extension[] {
     const lspSource = (ctx: any) => this.lsp.completion(ctx);
     const sources: any[] = [lspSource];
-    if (this.settings.snippets) sources.push(cppSnippetSource);
+    if (this.settings.snippets) sources.push((ctx: any) => (this.activePath && !isCppPath(this.activePath) ? null : cppSnippetSource(ctx)));
     return [autocompletion({ override: sources, activateOnTyping: true, icons: true }), keymap.of([{ key: "Tab", run: acceptCompletion }])];
   }
   private wordHighlightExtensions(): Extension[] { return this.settings.wordHighlight ? [wordHighlightExtension()] : []; }
@@ -1195,6 +1237,20 @@ class EditorApp {
 
   private isDarkTheme(): boolean {
     return this.settings.uiTheme !== "jetbrains-light" && this.settings.uiTheme !== "diamond-light";
+  }
+
+  private highlightExtension(): Extension {
+    return syntaxHighlighting(this.isDarkTheme() ? oneDarkHighlightStyle : defaultHighlightStyle, { fallback: true });
+  }
+
+  private async loadLanguage(path: string): Promise<void> {
+    let extension: Extension = [];
+    try {
+      extension = await languageExtension(path);
+    } catch (err) {
+      this.setStatus(`No se pudo cargar el resaltado: ${String(err)}`);
+    }
+    if (this.activePath === path) this.view.dispatch({ effects: this.languageCompartment.reconfigure(extension) });
   }
 
   private editorThemeExtension(): Extension {
@@ -1263,6 +1319,7 @@ class EditorApp {
   private applySettings(status?: string): void {
     this.applyUiSettings();
     this.view.dispatch({ effects: [
+      this.highlightCompartment.reconfigure(this.highlightExtension()),
       this.indentCompartment.reconfigure(this.indentExtensions()),
       this.enterKeymapCompartment.reconfigure(this.enterKeymapExtension()),
       this.bracketCompartment.reconfigure(this.bracketExtensions()),
@@ -1312,6 +1369,7 @@ class EditorApp {
     this.bracketMatchingCheckbox.checked = this.settings.bracketMatching; this.quickCommentsCheckbox.checked = this.settings.quickComments;
     this.codeFoldingCheckbox.checked = this.settings.codeFolding; this.snippetsCheckbox.checked = this.settings.snippets;
     this.wordHighlightCheckbox.checked = this.settings.wordHighlight; this.stickyScrollCheckbox.checked = this.settings.stickyScroll; this.minimapCheckbox.checked = this.settings.minimap;
+    this.autoSaveCheckbox.checked = this.settings.autoSave;
     this.inlayHintsCheckbox.checked = this.settings.inlayHints;
     this.renderCommandsStatus();
   }
@@ -1398,6 +1456,7 @@ class EditorApp {
     this.wordHighlightCheckbox.addEventListener("change", () => { this.settings.wordHighlight = this.wordHighlightCheckbox.checked; this.applySettings(this.settings.wordHighlight ? "Resaltado de ocurrencias activado" : "Resaltado de ocurrencias desactivado"); });
     this.stickyScrollCheckbox.addEventListener("change", () => { this.settings.stickyScroll = this.stickyScrollCheckbox.checked; this.applySettings(this.settings.stickyScroll ? "Sticky scroll activado" : "Sticky scroll desactivado"); });
     this.minimapCheckbox.addEventListener("change", () => { this.settings.minimap = this.minimapCheckbox.checked; this.applySettings(this.settings.minimap ? "Minimapa activado" : "Minimapa desactivado"); });
+    this.autoSaveCheckbox.addEventListener("change", () => { this.settings.autoSave = this.autoSaveCheckbox.checked; this.applySettings(this.settings.autoSave ? "Autoguardado activado" : "Autoguardado desactivado"); this.scheduleAutoSave(); });
     this.inlayHintsCheckbox.addEventListener("change", () => { this.settings.inlayHints = this.inlayHintsCheckbox.checked; this.applySettings(this.settings.inlayHints ? "Inlay hints activados" : "Inlay hints desactivados"); });
 
     // Build / tasks panel

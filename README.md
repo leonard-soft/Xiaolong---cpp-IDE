@@ -22,7 +22,8 @@ Los ajustes se aplican en caliente mediante `Compartment` y se guardan en `local
 ## Project features
 
 - Terminal integrada (`Ctrl+J`) con la shell del usuario, abierta en la carpeta del proyecto. Copiar y pegar: `Ctrl+Shift+C` / `Ctrl+Shift+V`.
-- Abrir archivo por nombre (`Ctrl+P`), buscar texto en todo el proyecto (`Ctrl+Shift+F`) y formatear con clangd según `.clang-format` (`Shift+Alt+F`).
+- Abrir archivo por nombre (`Ctrl+P`), buscar y reemplazar texto en todo el proyecto (`Ctrl+Shift+F`) y formatear con clangd según `.clang-format` (`Shift+Alt+F`).
+- Ayuda de parámetros de clangd al escribir una llamada (`Ctrl+Shift+Espacio`), resaltado para CMake, JSON, YAML, Markdown, Python y otros lenguajes, y autoguardado opcional en **Ajustes**.
 - Al iniciar se recuperan la última carpeta y sus pestañas.
 - Panel Git (`Ctrl+Shift+G`): estado, diff, preparar, descartar, commit, ramas, traer y subir. Usa el `git` instalado y sus credenciales.
 - Los archivos abiertos sin cambios pendientes se actualizan solos si cambian en disco.

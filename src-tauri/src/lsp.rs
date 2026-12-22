@@ -108,6 +108,19 @@ pub struct InlayHintOut {
     pub padding_right: bool,
 }
 
+#[derive(Clone, Serialize, Debug, PartialEq)]
+pub struct SignatureOut {
+    pub label: String,
+    /// Tramo UTF-16 de `label` que ocupa el parámetro actual.
+    pub active: Option<(u32, u32)>,
+}
+
+#[derive(Clone, Serialize, Debug, PartialEq)]
+pub struct SignatureHelpOut {
+    pub signatures: Vec<SignatureOut>,
+    pub active: usize,
+}
+
 struct Pending {
     tx: mpsc::Sender<Result<Value, String>>,
 }
@@ -376,6 +389,12 @@ pub async fn lsp_start(app: AppHandle, state: State<'_, LspState>, root_uri: Opt
                 "synchronization": { "didSave": true, "dynamicRegistration": false },
                 "completion": { "completionItem": { "snippetSupport": false, "documentationFormat": ["plaintext"] } },
                 "hover": { "contentFormat": ["plaintext", "markdown"] },
+                "signatureHelp": {
+                    "signatureInformation": {
+                        "documentationFormat": ["plaintext"],
+                        "parameterInformation": { "labelOffsetSupport": true }
+                    }
+                },
                 "definition": { "dynamicRegistration": false },
                 "declaration": { "dynamicRegistration": false },
                 "implementation": { "dynamicRegistration": false },
@@ -974,6 +993,56 @@ pub fn lsp_rename_symbol(
     Ok(rename_edits_from_workspace_edit(&result))
 }
 
+fn parse_signature_help(value: &Value) -> Option<SignatureHelpOut> {
+    let list = value.get("signatures")?.as_array()?;
+    let index = |value: &Value, key: &str| value.get(key).and_then(|v| v.as_u64()).map(|v| v as usize);
+    let shared_param = index(value, "activeParameter").unwrap_or(0);
+    let signatures: Vec<SignatureOut> = list
+        .iter()
+        .filter_map(|signature| {
+            let label = signature.get("label")?.as_str()?.to_string();
+            let param = index(signature, "activeParameter").unwrap_or(shared_param);
+            let active = signature
+                .get("parameters")
+                .and_then(|p| p.get(param))
+                .and_then(|p| p.get("label"))
+                .and_then(|range| match range {
+                    Value::Array(range) => Some((range.first()?.as_u64()? as u32, range.get(1)?.as_u64()? as u32)),
+                    Value::String(text) => {
+                        let start = label[..label.find(text.as_str())?].encode_utf16().count() as u32;
+                        Some((start, start + text.encode_utf16().count() as u32))
+                    }
+                    _ => None,
+                });
+            Some(SignatureOut { label, active })
+        })
+        .collect();
+    if signatures.is_empty() { return None; }
+    let active = index(value, "activeSignature").unwrap_or(0).min(signatures.len() - 1);
+    Some(SignatureHelpOut { signatures, active })
+}
+
+/// Firmas de la función cuya llamada contiene la posición.
+#[tauri::command(async)]
+pub fn lsp_signature_help(
+    state: State<'_, LspState>,
+    uri: String,
+    line: u32,
+    character: u32,
+) -> Result<Option<SignatureHelpOut>, String> {
+    let inner = ensure_inner(&state)?;
+    let uri = uri_from_path(&uri);
+    let rx = send_request(
+        &inner,
+        "textDocument/signatureHelp",
+        json!({
+            "textDocument": {"uri": uri},
+            "position": {"line": line, "character": character}
+        }),
+    )?;
+    Ok(parse_signature_help(&wait_response(rx, 3000)?))
+}
+
 /// Ediciones para formatear el documento según `.clang-format` (o el estilo por defecto de clangd).
 #[tauri::command(async)]
 pub fn lsp_format(
@@ -1007,4 +1076,28 @@ pub fn lsp_close(state: State<'_, LspState>, uri: String) -> Result<bool, String
         "textDocument": { "uri": uri }
     }))?;
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_signature_help_with_offsets_and_text_labels() {
+        let help = parse_signature_help(&json!({
+            "activeSignature": 1,
+            "activeParameter": 1,
+            "signatures": [
+                { "label": "f(int a, int b) -> int", "parameters": [{ "label": [2, 7] }, { "label": [9, 14] }] },
+                { "label": "f(año a, int b)", "parameters": [{ "label": "año a" }, { "label": "int b" }] },
+                { "label": "f()", "parameters": [] }
+            ]
+        }))
+        .unwrap();
+        assert_eq!(help.active, 1);
+        let active: Vec<_> = help.signatures.iter().map(|s| s.active).collect();
+        assert_eq!(active, [Some((9, 14)), Some((9, 14)), None]);
+        assert_eq!(parse_signature_help(&json!({ "signatures": [] })), None);
+        assert_eq!(parse_signature_help(&Value::Null), None);
+    }
 }

@@ -18,6 +18,14 @@ pub struct SearchMatch {
 }
 
 #[derive(Serialize)]
+pub struct ReplaceResult {
+    pub files: usize,
+    pub replacements: usize,
+    /// Archivos que no se pudieron escribir, con el motivo.
+    pub failed: Vec<String>,
+}
+
+#[derive(Serialize)]
 pub struct SearchResult {
     pub matches: Vec<SearchMatch>,
     pub truncated: bool,
@@ -56,6 +64,36 @@ fn find_in_line(line: &str, needle: &[char], case_sensitive: bool) -> Option<u32
     Some(chars[..start].iter().map(|c| c.len_utf16() as u32).sum())
 }
 
+/// Archivos de texto del proyecto con su contenido.
+fn text_files(root: &str) -> impl Iterator<Item = (PathBuf, String)> {
+    let mut files = Vec::new();
+    collect_files(Path::new(root), &mut files);
+    files.into_iter().filter_map(|path| {
+        if fs::metadata(&path).ok()?.len() > MAX_FILE_SIZE { return None; }
+        let content = fs::read_to_string(&path).ok()?;
+        Some((path, content))
+    })
+}
+
+fn replace_text(content: &str, needle: &[char], replacement: &str, case_sensitive: bool) -> (String, usize) {
+    let chars: Vec<char> = content.chars().collect();
+    let mut out = String::with_capacity(content.len());
+    let (mut index, mut count) = (0, 0);
+    while index < chars.len() {
+        let matches = chars.len() - index >= needle.len()
+            && chars[index..].iter().zip(needle).all(|(a, b)| fold(*a, case_sensitive) == *b);
+        if matches {
+            out.push_str(replacement);
+            index += needle.len();
+            count += 1;
+        } else {
+            out.push(chars[index]);
+            index += 1;
+        }
+    }
+    (out, count)
+}
+
 /// Archivos del proyecto, sin carpetas ocultas ni de build.
 #[tauri::command(async)]
 pub fn project_list_files(root: String) -> Result<Vec<String>, String> {
@@ -71,11 +109,7 @@ pub fn project_search(root: String, query: String, case_sensitive: bool) -> Resu
     let mut matches = Vec::new();
     if needle.is_empty() { return Ok(SearchResult { matches, truncated: false }); }
 
-    let mut files = Vec::new();
-    collect_files(Path::new(&root), &mut files);
-    for path in files {
-        if fs::metadata(&path).map_or(true, |meta| meta.len() > MAX_FILE_SIZE) { continue; }
-        let Ok(content) = fs::read_to_string(&path) else { continue };
+    for (path, content) in text_files(&root) {
         for (index, line) in content.lines().enumerate() {
             let Some(character) = find_in_line(line, &needle, case_sensitive) else { continue };
             if matches.len() == MAX_RESULTS { return Ok(SearchResult { matches, truncated: true }); }
@@ -88,6 +122,31 @@ pub fn project_search(root: String, query: String, case_sensitive: bool) -> Resu
         }
     }
     Ok(SearchResult { matches, truncated: false })
+}
+
+/// Sustituye todas las apariciones en los mismos archivos que recorre `project_search`.
+#[tauri::command(async)]
+pub fn project_replace(
+    root: String,
+    query: String,
+    replacement: String,
+    case_sensitive: bool,
+) -> Result<ReplaceResult, String> {
+    let needle: Vec<char> = query.chars().map(|c| fold(c, case_sensitive)).collect();
+    let mut result = ReplaceResult { files: 0, replacements: 0, failed: Vec::new() };
+    if needle.is_empty() { return Ok(result); }
+    for (path, content) in text_files(&root) {
+        let (updated, count) = replace_text(&content, &needle, &replacement, case_sensitive);
+        if count == 0 { continue; }
+        match fs::write(&path, updated) {
+            Ok(()) => {
+                result.files += 1;
+                result.replacements += count;
+            }
+            Err(e) => result.failed.push(format!("{}: {}", path.display(), e)),
+        }
+    }
+    Ok(result)
 }
 
 #[cfg(test)]
@@ -103,6 +162,13 @@ mod tests {
     }
 
     #[test]
+    fn replaces_every_occurrence_keeping_line_endings() {
+        let needle: Vec<char> = "aa".chars().collect();
+        assert_eq!(replace_text("aaa AA\r\nñ", &needle, "b", false), ("ba b\r\nñ".to_string(), 2));
+        assert_eq!(replace_text("AA", &needle, "b", true), ("AA".to_string(), 0));
+    }
+
+    #[test]
     fn searches_project_skipping_build_and_hidden_dirs() {
         let root = std::env::temp_dir().join(format!("cpp-ide-search-{}", std::process::id()));
         for dir in ["src", "build", ".git"] {
@@ -111,7 +177,12 @@ mod tests {
         }
         let root_text = root.to_string_lossy().to_string();
         let found = project_search(root_text.clone(), "total".into(), false).unwrap().matches;
-        let files = project_list_files(root_text).unwrap();
+        let files = project_list_files(root_text.clone()).unwrap();
+        let replaced = project_replace(root_text, "TOTAL".into(), "suma".into(), false).unwrap();
+        let after = |dir: &str| fs::read_to_string(root.join(dir).join("a.cpp")).unwrap();
+        assert_eq!((replaced.files, replaced.replacements, replaced.failed.len()), (1, 1, 0));
+        assert_eq!(after("src"), "int x;\n  int suma = 1;\n");
+        assert!(after("build").contains("Total"));
         fs::remove_dir_all(&root).unwrap();
         assert_eq!(files.len(), 1);
         assert_eq!(found.len(), 1);
