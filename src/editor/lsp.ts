@@ -173,6 +173,7 @@ const LANGUAGES: Record<string, [LspLanguage, string]> = {
   ".py": ["python", "python"], ".pyi": ["python", "python"],
   ".js": ["javascript", "javascript"], ".mjs": ["javascript", "javascript"], ".cjs": ["javascript", "javascript"],
   ".jsx": ["javascript", "javascriptreact"], ".ts": ["javascript", "typescript"], ".tsx": ["javascript", "typescriptreact"],
+  ".mts": ["javascript", "typescript"], ".cts": ["javascript", "typescript"],
   ".html": ["html", "html"], ".htm": ["html", "html"],
   // Las celdas de un cuaderno se envían como un solo archivo de Python.
   ".ipynb": ["python", "python"],
@@ -181,7 +182,7 @@ const LANGUAGES: Record<string, [LspLanguage, string]> = {
 
 /** Nombre de cada lenguaje y servidor que descarga el IDE. */
 const SERVERS: Record<LspLanguage, [string, string]> = {
-  cpp: ["C++", "clangd"], python: ["Python", "Pyright"], javascript: ["JavaScript", "TypeScript"],
+  cpp: ["C++", "clangd"], python: ["Python", "Pyright"], javascript: ["JavaScript y TypeScript", "TypeScript"],
   html: ["HTML", "vscode-langservers"], css: ["CSS", "vscode-langservers"],
 };
 

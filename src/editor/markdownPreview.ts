@@ -1,10 +1,5 @@
 import type { EditorView } from "@codemirror/view";
 import { headingSlug, renderMarkdown } from "./markdown";
-import { extname } from "./workspace";
-
-export function isMarkdown(path: string): boolean {
-  return [".md", ".markdown", ".mdown"].includes(extname(path));
-}
 
 type PreviewHost = {
   /** Dirección con la que se puede mostrar una imagen del proyecto. */

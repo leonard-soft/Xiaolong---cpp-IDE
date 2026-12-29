@@ -25,6 +25,8 @@ export type GitHost = {
   onFilesChanged(): Promise<void>;
   pickBranch(branches: GitBranchChoice[], onPick: (name: string) => void, onCreate: () => void): void;
   showDiffPanel(): void;
+  /** El estado del repositorio pudo cambiar. */
+  onRefresh(): void;
 };
 
 const MAX_DIFF_LINES = 5000;
@@ -76,6 +78,7 @@ export class GitPanel {
     }
     if (request !== this.request) return;
     this.status = status;
+    this.host.onRefresh();
     if (error) this.showError(error);
     this.render(root !== null && !error);
   }
@@ -160,7 +163,8 @@ export class GitPanel {
     dir.className = "git-file-dir";
     dir.textContent = file.path.includes("/") ? dirname(file.path) : "";
     open.append(letter, name, dir);
-    open.addEventListener("click", () => void this.showDiff({ file, staged }));
+    // Un conflicto se resuelve en el editor.
+    open.addEventListener("click", () => { if (file.conflict) this.host.openFile(this.absolute(file.path)); else void this.showDiff({ file, staged }); });
 
     row.append(open);
     if (staged) row.append(this.action(icon("minus"), `Quitar ${file.path} del próximo commit`, () => this.setStaged([file], false)));
@@ -291,7 +295,13 @@ export class GitPanel {
     return await this.run(`Cambiando a ${branch}…`, `Rama activa: ${branch}`, () => invoke("git_switch", { root, branch, create }), !create);
   }
 
+  /** Deja el panel de diferencias a otro contenido. */
+  releaseDiff(): void {
+    this.diffTarget = null;
+  }
+
   private async showDiff(target: DiffTarget): Promise<void> {
+    this.diffPanel.classList.remove("is-history");
     this.diffTarget = target;
     this.host.showDiffPanel();
     await this.reloadDiff();

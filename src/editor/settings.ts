@@ -48,6 +48,9 @@ export function loadSettings(): EditorSettings {
       inlayHints:
         typeof parsed.inlayHints === "boolean" ? parsed.inlayHints : DEFAULT_SETTINGS.inlayHints,
       autoSave: typeof parsed.autoSave === "boolean" ? parsed.autoSave : DEFAULT_SETTINGS.autoSave,
+      gitBlame: typeof parsed.gitBlame === "boolean" ? parsed.gitBlame : DEFAULT_SETTINGS.gitBlame,
+      checkUpdates: typeof parsed.checkUpdates === "boolean" ? parsed.checkUpdates : DEFAULT_SETTINGS.checkUpdates,
+      aiModel: typeof parsed.aiModel === "string" ? parsed.aiModel : DEFAULT_SETTINGS.aiModel,
       uiTheme,
       uiAccent,
       uiDensity,

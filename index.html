@@ -188,18 +188,18 @@
                 <div class="start-content">
                   <span class="seal seal-large" aria-hidden="true">龙</span>
                   <h1 id="start-title">Abre una carpeta para empezar</h1>
-                  <p>C, C++, Python, cuadernos de Jupyter, HTML, CSS y JavaScript</p>
+                  <p>C, C++, Python, cuadernos de Jupyter, HTML, CSS, JavaScript y TypeScript</p>
                   <div class="start-actions">
                     <button id="btn-start-folder" class="btn btn-primary" type="button" title="Abrir carpeta (Ctrl+O)" data-icon="folder-open">Abrir carpeta</button>
                     <button id="btn-start-file" class="btn hidden" type="button" title="Nuevo archivo (Ctrl+Alt+N)" data-icon="file-plus">Nuevo archivo</button>
                     <button id="btn-start-project" class="btn" type="button" title="Crear un proyecto C++ nuevo" data-icon="package-plus">Nuevo proyecto C++</button>
                   </div>
                   <dl class="start-keys">
-                    <div><dt>Abrir archivo por nombre</dt><dd><kbd>Ctrl</kbd> <kbd>P</kbd></dd></div>
-                    <div><dt>Buscar un comando</dt><dd><kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>P</kbd></dd></div>
-                    <div><dt>Ejecutar</dt><dd><kbd>F5</kbd></dd></div>
-                    <div><dt>Terminal</dt><dd><kbd>Ctrl</kbd> <kbd>J</kbd></dd></div>
-                    <div><dt>Agentes de IA</dt><dd><kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>A</kbd></dd></div>
+                    <div><dt>Abrir archivo por nombre</dt><dd data-shortcut="quick-open"></dd></div>
+                    <div><dt>Buscar un comando</dt><dd data-shortcut="open-palette"></dd></div>
+                    <div><dt>Ejecutar</dt><dd data-shortcut="task-default"></dd></div>
+                    <div><dt>Terminal</dt><dd data-shortcut="toggle-terminal"></dd></div>
+                    <div><dt>Agentes de IA</dt><dd data-shortcut="agent-toggle"></dd></div>
                   </dl>
                 </div>
               </section>
@@ -220,6 +220,7 @@
                 <button id="btn-problems-toggle" class="btn btn-small" title="Mostrar/Ocultar lista de problemas">Problemas</button>
               </div>
               <div class="build-panel-actions">
+                <button id="btn-build-fix" class="btn btn-small hidden" type="button" title="Enviar el error a un agente">Arreglar con IA</button>
                 <button id="btn-build-default" class="project-only btn btn-small btn-primary" title="Ejecutar tarea por defecto (F5)" data-icon="play"><span>Build</span></button>
                 <button id="btn-build-clean" class="project-only btn btn-small" title="Limpiar artefactos">Limpiar</button>
                 <button id="btn-build-configure" class="project-only btn btn-small" title="Ejecutar tarea configure">Configurar</button>
@@ -284,6 +285,7 @@
                 <span id="diff-title" class="build-status"></span>
               </div>
               <div class="build-panel-actions">
+                <button id="btn-diff-restore" class="btn btn-small btn-primary" type="button" title="Pone esta versión en el editor sin guardarla">Volver a esta versión</button>
                 <button id="btn-diff-open" class="btn btn-small" type="button">Abrir archivo</button>
                 <button id="btn-diff-close" class="icon-btn" type="button" title="Ocultar panel" aria-label="Ocultar panel" data-icon="x"></button>
               </div>
@@ -292,13 +294,14 @@
           </section>
           <section id="terminal-panel" class="build-panel hidden" aria-label="Terminal">
             <div class="build-panel-header">
-              <span class="panel-title">Terminal</span>
+              <div id="terminal-tabs" class="terminal-tabs" role="tablist" aria-label="Terminales"></div>
               <div class="build-panel-actions">
+                <button id="btn-terminal-new" class="icon-btn" title="Terminal nueva" aria-label="Terminal nueva" data-icon="plus"></button>
                 <button id="btn-terminal-restart" class="icon-btn" title="Reiniciar terminal en la carpeta del proyecto" data-icon="rotate-cw"></button>
                 <button id="btn-terminal-close" class="icon-btn" title="Ocultar terminal" data-icon="x"></button>
               </div>
             </div>
-            <div id="terminal-host" class="terminal-host"></div>
+            <div id="terminal-area" class="terminal-area"></div>
           </section>
         </main>
 
@@ -339,6 +342,7 @@
           <span id="status-message" class="status-message">Listo</span>
         </div>
         <div class="status-right">
+          <button id="update-info" class="status-pill hidden" type="button" title="Abrir la página de descarga"></button>
           <span id="diag-info" class="status-link" title="Problemas del archivo activo">Sin problemas</span>
           <span id="cursor-pos" class="status-link" title="Posición del cursor"></span>
         </div>
@@ -392,6 +396,11 @@
               </select>
               <span class="settings-help">Carácter insertado por Tab y por la auto-indentación.</span>
             </div>
+            <div class="settings-field">
+              <label for="setting-ai-model">Autocompletado con IA</label>
+              <select id="setting-ai-model" class="settings-select"><option value="">Desactivado</option></select>
+              <span id="ai-model-help" class="settings-help"></span>
+            </div>
             <label class="settings-check">
               <input id="setting-auto-indent" type="checkbox" checked />
               <span><strong>Auto-indentación</strong><small>Indentar automáticamente al pulsar Enter y al escribir.</small></span>
@@ -436,6 +445,14 @@
               <input id="setting-auto-save" type="checkbox" />
               <span><strong>Autoguardado</strong><small>Guarda los cambios un segundo después de dejar de escribir.</small></span>
             </label>
+            <label class="settings-check">
+              <input id="setting-git-blame" type="checkbox" checked />
+              <span><strong>Autor de la línea</strong><small>Muestra quién cambió por última vez la línea del cursor, según Git.</small></span>
+            </label>
+            <label class="settings-check">
+              <input id="setting-updates" type="checkbox" checked />
+              <span><strong>Avisar de versiones nuevas</strong><small>Pregunta a GitHub una vez al día si hay una versión nueva de Xiaolong.</small></span>
+            </label>
           </div>
           <div class="settings-footer">
             <span class="settings-note">Los cambios se aplican al instante y se guardan automáticamente.</span>
@@ -470,10 +487,15 @@
             <button id="btn-commands-close" class="icon-btn" title="Cerrar (Esc)" data-icon="x"></button>
           </div>
           <div class="commands-body">
+            <div class="commands-section-header">
+              <span class="settings-title">Atajos</span>
+              <span class="commands-section-hint">Clic en uno para cambiarlo</span>
+            </div>
+            <div id="shortcut-list" class="shortcut-list"></div>
+            <div class="commands-section-header">
+              <span class="settings-title">Teclas fijas</span>
+            </div>
             <ul class="shortcuts shortcuts-modal">
-              <li><kbd>Ctrl</kbd>+<kbd>F</kbd> <span>Buscar</span></li>
-              <li><kbd>Ctrl</kbd>+<kbd>H</kbd> <span>Reemplazar</span></li>
-              <li><kbd>Ctrl</kbd>+<kbd>G</kbd> <span>Ir a línea</span></li>
               <li><kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>←/→</kbd> <span>Historial de cursor atrás/adelante</span></li>
               <li><kbd>Ctrl</kbd>+<kbd>Z</kbd> <span>Deshacer</span></li>
               <li><kbd>Ctrl</kbd>+<kbd>Y</kbd> <span>Rehacer</span></li>
@@ -492,34 +514,10 @@
               <li><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>K</kbd> <span>Eliminar línea</span></li>
               <li><kbd>Ctrl</kbd>+<kbd>Espacio</kbd> <span>Abrir snippets C++</span></li>
               <li><kbd>Tab</kbd> / <kbd>Shift</kbd>+<kbd>Tab</kbd> <span>Campos de snippet</span></li>
-              <li><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd> <span>Paleta de comandos</span></li>
-              <li><kbd>Ctrl</kbd>+<kbd>P</kbd> <span>Abrir archivo por nombre</span></li>
-              <li><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd> <span>Buscar en el proyecto</span></li>
-              <li><kbd>Shift</kbd>+<kbd>Alt</kbd>+<kbd>F</kbd> <span>Formatear documento</span></li>
               <li><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Espacio</kbd> <span>Ayuda de parámetros</span></li>
-              <li><kbd>Ctrl</kbd>+<kbd>J</kbd> <span>Mostrar / ocultar terminal</span></li>
-              <li><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>G</kbd> <span>Panel Git</span></li>
-              <li><kbd>F1</kbd> <span>Mostrar / ocultar comandos</span></li>
-              <li><kbd>F5</kbd> <span>Ejecutar tarea por defecto (o continuar, si se está depurando)</span></li>
-              <li><kbd>F6</kbd> <span>Compilar y depurar</span></li>
-              <li><kbd>F9</kbd> <span>Poner / quitar breakpoint</span></li>
-              <li><kbd>Shift</kbd>+<kbd>F9</kbd> <span>Condición del breakpoint (o clic derecho en el margen)</span></li>
-              <li><kbd>Ctrl</kbd>+<kbd>\</kbd> <span>Dividir el editor / quitar la división</span></li>
-              <li><kbd>Ctrl</kbd>+<kbd>1</kbd> / <kbd>Ctrl</kbd>+<kbd>2</kbd> <span>Ir al editor izquierdo / derecho</span></li>
               <li><kbd>F10</kbd> / <kbd>F11</kbd> / <kbd>Shift</kbd>+<kbd>F11</kbd> <span>Siguiente / entrar / salir de la función</span></li>
               <li><kbd>Shift</kbd>+<kbd>F5</kbd> <span>Detener la depuración</span></li>
-              <li><kbd>Ctrl</kbd>+<kbd>`</kbd> <span>Mostrar / ocultar salida de build</span></li>
-              <li><kbd>F2</kbd> <span>Renombrar archivo/carpeta activo</span></li>
-              <li><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>N</kbd> <span>Nueva carpeta</span></li>
-              <li><kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>N</kbd> <span>Nuevo archivo</span></li>
-              <li><kbd>F12</kbd> / <kbd>Ctrl</kbd>+<kbd>Click</kbd> <span>Ir a definición</span></li>
-              <li><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F12</kbd> <span>Ir a declaración</span></li>
-              <li><kbd>Alt</kbd>+<kbd>F12</kbd> <span>Ver implementaciones</span></li>
-              <li><kbd>Shift</kbd>+<kbd>F12</kbd> <span>Ver referencias</span></li>
-              <li><kbd>Ctrl</kbd>+<kbd>T</kbd> <span>Buscar símbolos (workspace)</span></li>
-              <li><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>O</kbd> <span>Símbolos del documento</span></li>
-              <li><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>R</kbd> <span>Renombrar símbolo (LSP)</span></li>
-              <li><kbd>Ctrl</kbd>+<kbd>.</kbd> <span>Acciones rápidas</span></li>
+              <li><kbd>Ctrl</kbd>+<kbd>Click</kbd> <span>Ir a definición</span></li>
             </ul>
             <div class="commands-section-header">
               <span class="settings-title">Acciones del proyecto y del código</span>
@@ -551,7 +549,7 @@
             <div id="snippet-grid" class="snippet-grid"></div>
           </div>
           <div class="settings-footer">
-            <span class="settings-note">Atajos disponibles en el editor C++ (en macOS reemplaza Ctrl por Cmd).</span>
+            <span class="settings-note">En macOS reemplaza Ctrl por Cmd</span>
             <div class="settings-footer-actions">
               <button id="btn-commands-done" class="btn btn-small btn-primary">Listo</button>
             </div>

@@ -26,8 +26,13 @@ export async function readFile(path: string): Promise<string> {
   return contents.replace(/\r\n/g, "\n");
 }
 
+/** `contents` con los saltos de línea que tiene el archivo en disco. */
+export function diskText(path: string, contents: string): string {
+  return crlfFiles.has(path) ? contents.replace(/\r?\n/g, "\r\n") : contents;
+}
+
 export async function writeFile(path: string, contents: string): Promise<void> {
-  await invoke("fs_write_file", { path, contents: crlfFiles.has(path) ? contents.replace(/\r?\n/g, "\r\n") : contents });
+  await invoke("fs_write_file", { path, contents: diskText(path, contents) });
 }
 
 export async function createFolder(parent: string, name: string): Promise<string> {
@@ -88,7 +93,7 @@ export function languageNameForPath(path: string): string {
     case ".cpp": case ".cc": case ".cxx": case ".hpp": case ".hh": case ".hxx": return "C++";
     case ".c": case ".h": return "C";
     case ".rs": return "Rust";
-    case ".ts": case ".tsx": return "TypeScript";
+    case ".ts": case ".mts": case ".cts": case ".tsx": return "TypeScript";
     case ".js": case ".mjs": case ".cjs": case ".jsx": return "JavaScript";
     case ".py": case ".pyi": return "Python";
     case ".ipynb": return "Cuaderno de Jupyter";
@@ -117,6 +122,7 @@ export function fileIcon(path: string): { label: string; className: string } | n
   if (ext === ".py" || ext === ".pyi") return { label: "PY", className: "file-py" };
   if (ext === ".ipynb") return { label: "NB", className: "file-notebook" };
   if (ext === ".js" || ext === ".mjs" || ext === ".cjs" || ext === ".jsx") return { label: "JS", className: "file-js" };
+  if (ext === ".ts" || ext === ".mts" || ext === ".cts" || ext === ".tsx") return { label: "TS", className: "file-ts" };
   if (ext === ".html" || ext === ".htm") return { label: "<>", className: "file-html" };
   if (ext === ".css" || ext === ".scss" || ext === ".less") return { label: "#", className: "file-css" };
   return null;
@@ -126,5 +132,5 @@ export function isTextLike(path: string): boolean {
   const name = basename(path);
   if (name === "Makefile" || name === "makefile" || name === "GNUmakefile") return true;
   const ext = extname(path);
-  return [".cpp",".cc",".cxx",".hpp",".hh",".hxx",".c",".h",".rs",".ts",".tsx",".js",".mjs",".cjs",".jsx",".json",".html",".htm",".css",".scss",".less",".csv",".pyi",".ipynb",".md",".toml",".txt",".yml",".yaml",".xml",".svg",".gitignore",".lock",".cfg",".ini",".py",".java",".go",".cmake",".sh",".ipp",".inl",".tpp"].includes(ext) || name.startsWith(".");
+  return [".cpp",".cc",".cxx",".hpp",".hh",".hxx",".c",".h",".rs",".ts",".mts",".cts",".tsx",".js",".mjs",".cjs",".jsx",".json",".html",".htm",".css",".scss",".less",".csv",".pyi",".ipynb",".md",".toml",".txt",".yml",".yaml",".xml",".svg",".gitignore",".lock",".cfg",".ini",".py",".java",".go",".cmake",".sh",".ipp",".inl",".tpp"].includes(ext) || name.startsWith(".");
 }

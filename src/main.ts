@@ -4,8 +4,7 @@ import { Annotation, Compartment, EditorState, Prec, Transaction, type Extension
 import { EditorView, keymap, lineNumbers, highlightActiveLineGutter, highlightActiveLine, drawSelection, rectangularSelection, crosshairCursor, type ViewUpdate } from "@codemirror/view";
 import { defaultKeymap, history, historyKeymap, indentWithTab, insertNewline, insertNewlineAndIndent, moveLineUp, moveLineDown, copyLineDown, deleteLine, toggleBlockComment, toggleComment, addCursorAbove, addCursorBelow, selectLine } from "@codemirror/commands";
 import { acceptCompletion, autocompletion, closeBrackets, closeBracketsKeymap, type CompletionContext, type CompletionSource } from "@codemirror/autocomplete";
-import { searchKeymap, highlightSelectionMatches } from "@codemirror/search";
-import { cpp } from "@codemirror/lang-cpp";
+import { gotoLine, searchKeymap, highlightSelectionMatches } from "@codemirror/search";
 import { bracketMatching, codeFolding, foldAll, foldCode, foldGutter, foldState, unfoldAll, unfoldCode, indentOnInput, indentUnit, syntaxHighlighting } from "@codemirror/language";
 
 import { ALLOWED_TAB_SIZES, CPP_SNIPPETS, DEFAULT_SETTINGS } from "./editor/constants";
@@ -14,7 +13,7 @@ import { loadSettings, saveSettings } from "./editor/settings";
 import { wordHighlightExtension } from "./editor/wordHighlight";
 import { StickyScroll } from "./editor/stickyScroll";
 import { Minimap } from "./editor/minimap";
-import { diagnosticsField, diagnosticsGutter, lspHoverExtension, LspClient, type LspCodeAction, type LspLocation, type LspRenameEdit } from "./editor/lsp";
+import { diagnosticsField, diagnosticsGutter, lspHoverExtension, LspClient, type LspCodeAction, type LspDiagnostic, type LspLocation, type LspRenameEdit } from "./editor/lsp";
 import { clearInlayHints, inlayHintsField, setInlayHints } from "./editor/inlayHints";
 import { detectProjectConfig, PROJECT_CONFIG_KINDS, renderProjectConfig } from "./editor/projectConfig";
 import {
@@ -28,18 +27,24 @@ import { invoke } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { breakpointExtension, BreakpointStore, editConditionAtCursor, setBreakpoints, setStopLine, toggleBreakpointAtCursor } from "./editor/breakpoints";
 import { Debugger } from "./editor/debugger";
-import { AgentPanel, type EditorContext } from "./editor/agentPanel";
+import type { AgentPanel, EditorContext } from "./editor/agentPanel";
+import { conflictExtension } from "./editor/conflicts";
+import { ghostTextExtension } from "./editor/ghostText";
+import { blameExtension, gitGutterExtension, setGitBase } from "./editor/gitGutter";
 import { GitPanel } from "./editor/gitPanel";
 import { GithubAccount } from "./editor/github";
-import { basicCompletion, canDebug, isCppPath, languageExtension, runKind } from "./editor/languages";
-import { isMarkdown, MarkdownPreview } from "./editor/markdownPreview";
+import { basicCompletion, canDebug, isCppPath, isMarkdown, languageExtension, runKind } from "./editor/languages";
+import { lineDiff } from "./editor/lineDiff";
+import type { MarkdownPreview } from "./editor/markdownPreview";
 import type { NotebookView } from "./editor/notebook";
 import { signatureHelpExtension } from "./editor/signatureHelp";
 import { listProjectFiles, ProjectSearch, relativePath } from "./editor/projectSearch";
 import { loadAgentPanel, loadPanelHeight, loadSession, saveAgentPanel, savePanelHeight, saveSession } from "./editor/session";
-import { TerminalPanel } from "./editor/terminal";
+import { Shortcuts } from "./editor/shortcuts";
+import { TerminalTabs } from "./editor/terminalTabs";
+import { timeAgo } from "./editor/time";
 import { renderOutline, renderSymbolSearchResults, type SymbolTarget } from "./editor/symbols";
-import { basename, createFile, createFolder, dirname, fileIcon, isTextLike, languageNameForPath, listDir, pathFromUri, pickFolder, readFile, removePath, renamePath, writeFile, type FsEntry } from "./editor/workspace";
+import { basename, createFile, createFolder, dirname, diskText, fileIcon, isTextLike, languageNameForPath, listDir, pathFromUri, pickFolder, readFile, removePath, renamePath, writeFile, type FsEntry } from "./editor/workspace";
 import { hydrateIcons, icon } from "./editor/icons";
 import { codeHighlight, isDarkTheme, UI_THEMES } from "./editor/themes";
 import type { EditorSettings, FindMatch } from "./editor/types";
@@ -55,6 +60,10 @@ const EDITING_KEYMAP = [
   { key: "Mod-Alt-ArrowDown", run: addCursorBelow },
   ...BASE_DEFAULT_KEYMAP, ...historyKeymap, indentWithTab,
 ];
+/** Salida del final de una tarea que se envía al agente. */
+const MAX_FAILURE_OUTPUT = 6000;
+const UPDATE_CHECK_KEY = "cpp-ide.update-check.v1";
+const DAY = 24 * 3600 * 1000;
 /** Una celda de cuaderno crece con su contenido en lugar de tener su propia barra. */
 const CELL_THEME = EditorView.theme({ "&": { height: "auto" }, ".cm-content": { padding: "8px 0" }, ".cm-line": { padding: "0 12px" } });
 
@@ -102,11 +111,15 @@ class EditorApp {
   private outlineEl = this.mustGet<HTMLElement>("#outline");
 
   private settings: EditorSettings;
-  private terminal: TerminalPanel;
+  private terminal: TerminalTabs;
+  private shortcuts: Shortcuts;
   private projectSearch: ProjectSearch;
   private git: GitPanel;
-  private agents: AgentPanel;
-  private preview: MarkdownPreview;
+  /** El panel de agentes y la vista previa se cargan la primera vez que se abren. */
+  private agents: AgentPanel | null = null;
+  private agentsLoading: Promise<AgentPanel> | null = null;
+  private preview: MarkdownPreview | null = null;
+  private previewLoading: Promise<MarkdownPreview> | null = null;
   private previewOpen = false;
   private github: GithubAccount;
   private debug: Debugger;
@@ -126,6 +139,8 @@ class EditorApp {
   private wordHighlightCompartment = new Compartment();
   private inlayHintsCompartment = new Compartment();
   private themeCompartment = new Compartment();
+  private blameCompartment = new Compartment();
+  private ghostCompartment = new Compartment();
 
   private settingsOverlay = this.mustGet<HTMLElement>("#settings-overlay");
   private commandsOverlay = this.mustGet<HTMLElement>("#commands-overlay");
@@ -146,6 +161,9 @@ class EditorApp {
   private stickyScrollCheckbox = this.mustGet<HTMLInputElement>("#setting-sticky-scroll");
   private minimapCheckbox = this.mustGet<HTMLInputElement>("#setting-minimap");
   private autoSaveCheckbox = this.mustGet<HTMLInputElement>("#setting-auto-save");
+  private gitBlameCheckbox = this.mustGet<HTMLInputElement>("#setting-git-blame");
+  private updatesCheckbox = this.mustGet<HTMLInputElement>("#setting-updates");
+  private aiModelSelect = this.mustGet<HTMLSelectElement>("#setting-ai-model");
   private inlayHintsCheckbox = this.mustGet<HTMLInputElement>("#setting-inlay-hints");
 
   private findBar = this.mustGet<HTMLElement>("#find-bar");
@@ -186,6 +204,10 @@ class EditorApp {
   private taskPartialLines = { stdout: "", stderr: "" };
   private problems = new ProblemCollector();
   private problemsVisible = false;
+  private diagnostics: LspDiagnostic[] = [];
+  /** Última tarea que falló, para pedir ayuda a un agente. */
+  private failure: { command: string; output: string } | null = null;
+  private aiError = "";
 
   constructor() {
     this.settings = loadSettings();
@@ -196,10 +218,12 @@ class EditorApp {
     this.renderSnippetGrid();
     this.minimap = new Minimap(this.mustGet<HTMLElement>("#minimap"));
     this.lsp = new LspClient();
-    this.terminal = new TerminalPanel(
-      this.mustGet<HTMLElement>("#terminal-panel"),
-      this.mustGet<HTMLElement>("#terminal-host"),
-      "terminal cerrada: usa el botón de reiniciar para abrir otra",
+    this.shortcuts = new Shortcuts(this.mustGet<HTMLElement>("#shortcut-list"));
+    this.terminal = new TerminalTabs(
+      this.mustGet<HTMLElement>("#terminal-panel"), this.mustGet<HTMLElement>("#terminal-tabs"), this.mustGet<HTMLElement>("#terminal-area"),
+      (options) => invoke<number>("terminal_open", { cwd: this.workspaceRoot, ...options }),
+      (err) => this.setStatus(`No se pudo abrir la terminal: ${String(err)}`),
+      () => { this.terminal.hide(); this.view.focus(); },
     );
     this.debug = new Debugger(this.mustGet<HTMLElement>("#debug-panel"), this.breakpoints, {
       setStatus: (message) => this.setStatus(message),
@@ -228,6 +252,7 @@ class EditorApp {
         { id: "\0new", label: "Crear rama nueva…", category: "Git", run: onCreate },
       ], "Cambiar de rama", "Nombre de la rama"),
       showDiffPanel: () => this.showBottomPanel("#diff-panel"),
+      onRefresh: () => { for (const pane of this.panes) void this.loadGitBase(pane); },
     });
     this.github = new GithubAccount(this.mustGet<HTMLElement>("#github-account"), {
       setStatus: (message) => this.setStatus(message),
@@ -236,23 +261,6 @@ class EditorApp {
         "Clonar de GitHub", "Nombre del repositorio",
       ),
       openFolder: (path) => this.openWorkspace(path),
-    });
-
-    this.agents = new AgentPanel(this.mustGet<HTMLElement>("#agent-panel"), {
-      root: () => this.workspaceRoot,
-      context: () => this.agentContext(),
-      projectFiles: async () => (this.workspaceRoot ? listProjectFiles(this.workspaceRoot) : []),
-      unsavedFiles: () => this.unsavedFiles(),
-      openFile: (path) => void this.openFile(path),
-      insertCode: (code) => this.insertCode(code),
-      openFolder: () => void this.openFolder(),
-      setStatus: (message) => this.setStatus(message),
-      onFilesChanged: async () => { await this.syncOpenFilesFromDisk(); await this.renderFileTree(); await this.git.refresh(); },
-      onVisibility: (visible) => this.onAgentVisibility(visible),
-    });
-    this.preview = new MarkdownPreview(this.mustGet<HTMLElement>("#markdown-preview"), {
-      imageUrl: (target) => invoke<string>("preview_url", { root: this.workspaceRoot, path: this.besideActiveFile(target) }),
-      openFile: (target) => void this.openFile(this.besideActiveFile(target)),
     });
 
     this.panes = [this.createPane()];
@@ -270,6 +278,7 @@ class EditorApp {
       }
     };
     this.lsp.onDiagnostics = (summary, diagnostics) => {
+      this.diagnostics = diagnostics;
       const errs = diagnostics.filter((d) => d.severity === 1).length;
       this.diagInfoEl.textContent = diagnostics.length > 0 ? summary : "Sin problemas";
       this.diagInfoEl.classList.toggle("is-error", errs > 0);
@@ -285,6 +294,7 @@ class EditorApp {
     this.setStatus("Listo · abre una carpeta para empezar");
     this.syncTaskInputsFromSettings();
     void this.restoreSession();
+    window.setTimeout(() => void this.checkUpdates(), 5000);
   }
 
   // -------------------------
@@ -339,6 +349,11 @@ class EditorApp {
         },
       ),
       lineNumbers(), highlightActiveLineGutter(),
+      gitGutterExtension(),
+      conflictExtension(() => this.setStatus("Conflictos resueltos: guarda el archivo y márcalo como resuelto en el panel Git")),
+      this.blameCompartment.of(this.blameExtensions(pane)),
+      this.ghostCompartment.of(this.ghostExtensions()),
+      EditorState.phrases.of({ "Go to line": "Ir a la línea", go: "Ir" }),
       diagnosticsGutter,
       this.foldingCompartment.of(this.foldingExtensions()),
       drawSelection(), EditorState.allowMultipleSelections.of(true), rectangularSelection(), crosshairCursor(),
@@ -350,7 +365,7 @@ class EditorApp {
       this.inlayHintsCompartment.of(this.inlayHintsExtensions()),
       diagnosticsField, ...lspHoverExtension(this.lsp),
       this.historyCompartment.of(history()), highlightActiveLine(), highlightSelectionMatches(),
-      this.languageCompartment.of(cpp()), this.highlightCompartment.of(this.highlightExtension()),
+      this.languageCompartment.of([]), this.highlightCompartment.of(this.highlightExtension()),
       signatureHelpExtension(this.lsp),
       this.enterKeymapCompartment.of(this.enterKeymapExtension()),
       this.commentCompartment.of(this.commentExtensions()),
@@ -382,9 +397,9 @@ class EditorApp {
       this.scheduleInlayHints();
       this.scheduleOutlineRefresh();
       this.scheduleAutoSave();
-      this.preview.scheduleRender();
+      this.preview?.scheduleRender();
     }
-    if (update.docChanged || update.selectionSet) this.agents.refreshContext();
+    if (update.docChanged || update.selectionSet) this.agents?.refreshContext();
     if (update.geometryChanged || update.docChanged || update.viewportChanged) this.minimap.scheduleSync();
     if (update.docChanged || update.selectionSet) this.syncDirty();
   }
@@ -531,8 +546,8 @@ class EditorApp {
     this.showPaneKind(this.pane, false);
     this.showStartScreen(true);
     this.refreshPreview();
-    this.agents.refreshContext();
-    this.view.dispatch({ changes: { from: 0, to: this.view.state.doc.length, insert: "" }, selection: { anchor: 0 }, effects: setBreakpoints.of([]), annotations: localChange.of(true) });
+    this.agents?.refreshContext();
+    this.view.dispatch({ changes: { from: 0, to: this.view.state.doc.length, insert: "" }, selection: { anchor: 0 }, effects: [setBreakpoints.of([]), setGitBase.of(null)], annotations: localChange.of(true) });
     this.syncDirty();
   }
 
@@ -626,7 +641,7 @@ class EditorApp {
     return [
       CELL_THEME, this.editorThemeExtension(), EditorView.lineWrapping, drawSelection(), history(),
       this.indentExtensions(), indentOnInput(), this.bracketMatchingExtensions(), this.bracketExtensions(),
-      autocompletion({ override: [completion] }), keymap.of([{ key: "Tab", run: acceptCompletion }]),
+      this.ghostExtensions(), autocompletion({ override: [completion] }), keymap.of([{ key: "Tab", run: acceptCompletion }]),
       this.highlightExtension(), this.enterKeymapExtension(), this.commentExtensions(), Prec.low(keymap.of(EDITING_KEYMAP)),
     ];
   }
@@ -730,7 +745,8 @@ class EditorApp {
       addItem("Nuevo archivo aquí", () => this.openNewItemDialog("file", entry.path));
       addItem("Nueva carpeta aquí", () => this.openNewItemDialog("folder", entry.path));
     }
-    addItem("Renombrar (F2)", () => this.openRenameDialog(entry));
+    if (!entry.is_dir) addItem("Versiones anteriores", () => void this.openFileHistory(entry.path));
+    addItem(this.shortcuts.describe("Renombrar", "rename-file"), () => this.openRenameDialog(entry));
     addItem("Eliminar", () => void this.deleteTreeEntry(entry), true);
 
     menu.style.left = `${x}px`;
@@ -866,7 +882,7 @@ class EditorApp {
     await this.renderFileTree();
     this.setStatus(`Carpeta abierta: ${folder}`);
     this.lsp.setRoot(folder);
-    this.agents.onWorkspaceChanged();
+    this.agents?.onWorkspaceChanged();
     const active = this.getActiveFile();
     if (active) void this.lsp.openDocument(active.path); else this.showStartScreen(true);
   }
@@ -1036,7 +1052,7 @@ class EditorApp {
     pane.view.dispatch({
       changes: { from: 0, to: pane.view.state.doc.length, insert: notebook ? "" : file.content },
       selection: { anchor: 0 },
-      effects: setBreakpoints.of(this.breakpoints.get(file.path)),
+      effects: [setBreakpoints.of(this.breakpoints.get(file.path)), setGitBase.of(null)],
       annotations: localChange.of(true),
       scrollIntoView: false,
     });
@@ -1044,6 +1060,7 @@ class EditorApp {
     pane.view.dispatch({ effects: this.historyCompartment.reconfigure([]) });
     pane.view.dispatch({ effects: this.historyCompartment.reconfigure(history()) });
     this.markDebugLocation();
+    void this.loadGitBase(pane);
     void this.loadLanguage(file.path);
     // restore scroll after DOM update
     requestAnimationFrame(() => {
@@ -1067,13 +1084,12 @@ class EditorApp {
     void this.refreshOutline();
     this.mustGet<HTMLElement>("#minimap").classList.toggle("is-empty", this.isNotebook(next));
     this.refreshPreview();
-    this.agents.refreshContext();
+    this.agents?.refreshContext();
     const kind = runKind(next.path);
     this.mustGet<HTMLElement>("#build-panel").classList.toggle("is-file", kind !== null);
-    this.mustGet<HTMLElement>("#btn-run").title = kind === "script" ? `Ejecutar ${next.name} (F5)`
-      : kind === "page" ? `Abrir ${next.name} en el navegador (F5)`
-      : kind === "notebook" ? "Ejecutar todas las celdas (F5)" : "Compilar y ejecutar";
-    this.mustGet<HTMLElement>("#btn-debug").title = kind === "script" ? `Depurar ${next.name} (F6)` : "Compilar y depurar (F6)";
+    this.mustGet<HTMLElement>("#btn-run").title = kind === null ? "Compilar y ejecutar" : this.shortcuts.describe(kind === "script" ? `Ejecutar ${next.name}`
+      : kind === "page" ? `Abrir ${next.name} en el navegador` : "Ejecutar todas las celdas", "task-default");
+    this.mustGet<HTMLElement>("#btn-debug").title = this.shortcuts.describe(kind === "script" ? `Depurar ${next.name}` : "Compilar y depurar", "debug-start");
     void this.lsp.openDocument(next.path);
     this.scheduleInlayHints(700);
   }
@@ -1213,6 +1229,8 @@ class EditorApp {
       const notebook = this.notebooks.get(file);
       try { notebook?.setContent(disk); } catch { continue; }
       const previous = file.content;
+      // Otro programa, quizá un agente, reemplazó esta versión.
+      void invoke("history_save", { path: file.path, contents: diskText(file.path, previous) }).catch(() => { /* no impide actualizar */ });
       file.content = disk;
       file.savedContent = disk;
       const pane = this.paneFor(file.path);
@@ -1263,73 +1281,180 @@ class EditorApp {
   }
 
   // -------------------------
+  // Historial local
+  // -------------------------
+
+  private async openFileHistory(path = this.activePath): Promise<void> {
+    if (!path) { this.setStatus("Abre un archivo para ver sus versiones anteriores"); return; }
+    const versions = await invoke<{ id: number }[]>("history_list", { path }).catch(() => []);
+    if (!versions.length) { this.setStatus(`${basename(path)} no tiene versiones anteriores: se guardan al cambiar el archivo`); return; }
+    const date = new Intl.DateTimeFormat("es", { dateStyle: "medium", timeStyle: "short" });
+    this.showPalette(
+      versions.map(({ id }) => ({ id: String(id), label: date.format(id), category: timeAgo(id), run: () => void this.showVersion(path, id) })),
+      `Versiones de ${basename(path)}`, "Buscar por fecha", true,
+    );
+  }
+
+  /** Muestra qué cambió desde una versión guardada y permite volver a ella. */
+  private async showVersion(path: string, id: number): Promise<void> {
+    try {
+      const version = (await invoke<string>("history_read", { path, id })).replace(/\r\n/g, "\n");
+      const open = this.openFiles.find((file) => file.path === path);
+      const lines = lineDiff(version, open ? open.content : await readFile(path));
+      this.git.releaseDiff();
+      const panel = this.mustGet<HTMLElement>("#diff-panel");
+      panel.classList.add("is-history");
+      this.mustGet<HTMLElement>("#diff-title").textContent = `${basename(path)}, desde ${timeAgo(id)}`;
+      this.mustGet<HTMLElement>("#diff-output").replaceChildren(...lines.map(({ kind, text }) => {
+        const row = document.createElement("span");
+        row.className = kind === "add" ? "diff-add" : kind === "del" ? "diff-del" : kind === "gap" ? "diff-meta" : "";
+        row.textContent = kind === "gap" ? "⋯\n" : `${kind === "add" ? "+" : kind === "del" ? "-" : " "}${text}\n`;
+        return row;
+      }));
+      if (!lines.length) this.mustGet<HTMLElement>("#diff-output").textContent = "Es igual que el archivo actual";
+      this.mustGet<HTMLButtonElement>("#btn-diff-restore").onclick = () => void this.restoreVersion(path, version);
+      this.showBottomPanel("#diff-panel");
+    } catch (err) {
+      this.setStatus(String(err));
+    }
+  }
+
+  /** Pone la versión en el editor sin guardarla: se puede deshacer. */
+  private async restoreVersion(path: string, version: string): Promise<void> {
+    await this.openFile(path, true);
+    const file = this.getActiveFile();
+    if (file?.path !== path) return;
+    const notebook = this.notebooks.get(file);
+    if (notebook) { notebook.setContent(version); file.content = version; }
+    else this.view.dispatch({ changes: { from: 0, to: this.view.state.doc.length, insert: version }, selection: { anchor: 0 } });
+    this.syncDirty();
+    this.mustGet<HTMLElement>("#diff-panel").classList.add("hidden");
+    this.setStatus(`Versión anterior de ${file.name} en el editor: guarda para conservarla`);
+  }
+
+  // -------------------------
+  // Autocompletado con IA y versiones nuevas
+  // -------------------------
+
+  private async renderAiModels(): Promise<void> {
+    const current = this.settings.aiModel;
+    const help = this.mustGet<HTMLElement>("#ai-model-help");
+    const fill = (names: string[]) => {
+      this.aiModelSelect.replaceChildren(new Option("Desactivado", ""), ...names.map((name) => new Option(name, name)));
+      this.aiModelSelect.value = current;
+    };
+    fill(current ? [current] : []);
+    try {
+      const names = (await invoke<{ name: string }[]>("ollama_models")).map(({ name }) => name);
+      fill(current && !names.includes(current) ? [...names, current] : names);
+      help.textContent = names.length
+        ? "Sugiere en gris mientras escribes; Tab lo acepta. El código no sale de tu equipo"
+        : "Ollama no tiene modelos de código. Uno ligero: ollama pull qwen2.5-coder:1.5b";
+    } catch {
+      help.textContent = "Necesita Ollama (ollama.com) en marcha y un modelo como qwen2.5-coder:1.5b";
+    }
+  }
+
+  private async chooseAiModel(model: string): Promise<void> {
+    this.settings.aiModel = model;
+    this.applySettings(model ? `Cargando ${model}` : "Autocompletado con IA desactivado");
+    if (!model) return;
+    try {
+      await invoke("ollama_complete", { model, prefix: "a = ", suffix: "", singleLine: true });
+      if (this.settings.aiModel === model) this.setStatus(`Autocompletado con ${model} listo`);
+    } catch (err) {
+      this.setStatus(`Autocompletado con IA: ${String(err)}`);
+    }
+  }
+
+  private async checkUpdates(): Promise<void> {
+    if (!this.settings.checkUpdates || Date.now() - Number(localStorage.getItem(UPDATE_CHECK_KEY)) < DAY) return;
+    try {
+      const release = await invoke<{ version: string; url: string } | null>("release_check");
+      if (!release) { localStorage.setItem(UPDATE_CHECK_KEY, String(Date.now())); return; }
+      const button = this.mustGet<HTMLButtonElement>("#update-info");
+      button.textContent = `Versión ${release.version} disponible`;
+      button.classList.remove("hidden");
+      button.onclick = () => void openUrl(release.url);
+    } catch { /* sin conexión: se vuelve a mirar la próxima vez */ }
+  }
+
+  // -------------------------
   // Command palette
   // -------------------------
 
   private paletteCommands: PaletteCommand[] = [];
   private paletteFiltered: PaletteCommand[] = [];
   private paletteIndex = 0;
+  private paletteOrdered = false;
 
   private buildPaletteCommands(): PaletteCommand[] {
     const cmds: PaletteCommand[] = [
       { id: "open-folder", label: "Abrir carpeta", category: "Proyecto", run: () => void this.openFolder() },
       { id: "new-project", label: "Nuevo proyecto C++", category: "Proyecto", run: () => this.openNewProjectDialog() },
-      { id: "save", label: "Guardar archivo", category: "Archivo", shortcut: "Ctrl+S", run: () => void this.saveActiveFile() },
+      { id: "save", label: "Guardar archivo", category: "Archivo", run: () => void this.saveActiveFile() },
       { id: "reload", label: "Recargar archivo desde disco", category: "Archivo", run: () => void this.reloadActiveFile() },
-      { id: "new-file", label: "Nuevo archivo", category: "Archivo", shortcut: "Ctrl+Alt+N", run: () => this.openNewItemDialog("file") },
-      { id: "new-folder", label: "Nueva carpeta", category: "Archivo", shortcut: "Ctrl+Shift+N", run: () => this.openNewItemDialog("folder") },
-      { id: "rename-file", label: "Renombrar archivo/carpeta activo", category: "Archivo", shortcut: "F2", run: () => this.openRenameDialog() },
+      { id: "new-file", label: "Nuevo archivo", category: "Archivo", run: () => this.openNewItemDialog("file") },
+      { id: "new-folder", label: "Nueva carpeta", category: "Archivo", run: () => this.openNewItemDialog("folder") },
+      { id: "rename-file", label: "Renombrar archivo/carpeta activo", category: "Archivo", run: () => this.renameFocused() },
+      { id: "file-history", label: "Versiones anteriores del archivo", category: "Archivo", run: () => void this.openFileHistory() },
 
-      { id: "find", label: "Buscar en archivo", category: "Editor", shortcut: "Ctrl+F", run: () => this.openFindBar(false) },
-      { id: "replace", label: "Buscar y reemplazar", category: "Editor", shortcut: "Ctrl+H", run: () => this.openFindBar(true) },
-      { id: "goto-line", label: "Ir a línea", category: "Editor", shortcut: "Ctrl+G", run: () => { /* handled by command dispatch in CM; focus hint */ this.setStatus("Usa Ctrl+G en el editor"); this.view.focus(); } },
-      { id: "format", label: "Formatear documento", category: "Editor", shortcut: "Shift+Alt+F", run: () => void this.formatDocument() },
-      { id: "quick-open", label: "Abrir archivo por nombre", category: "Archivo", shortcut: "Ctrl+P", run: () => void this.openQuickOpen() },
-      { id: "project-search", label: "Buscar y reemplazar en el proyecto", category: "Proyecto", shortcut: "Ctrl+Shift+F", run: () => this.openProjectSearch() },
-      { id: "git-panel", label: "Mostrar panel Git", category: "Git", shortcut: "Ctrl+Shift+G", run: () => this.showSidebar("git") },
+      { id: "find", label: "Buscar en archivo", category: "Editor", run: () => this.openFindBar(false) },
+      { id: "replace", label: "Buscar y reemplazar", category: "Editor", run: () => this.openFindBar(true) },
+      { id: "goto-line", label: "Ir a línea", category: "Editor", run: () => void gotoLine(this.view) },
+      { id: "format", label: "Formatear documento", category: "Editor", run: () => void this.formatDocument() },
+      { id: "quick-open", label: "Abrir archivo por nombre", category: "Archivo", run: () => void this.openQuickOpen() },
+      { id: "project-search", label: "Buscar y reemplazar en el proyecto", category: "Proyecto", run: () => this.openProjectSearch() },
+      { id: "git-panel", label: "Mostrar panel Git", category: "Git", run: () => this.showSidebar("git") },
       { id: "git-branch", label: "Cambiar de rama", category: "Git", run: () => { this.showSidebar("git"); void this.git.chooseBranch(); } },
       { id: "github-clone", label: "Clonar repositorio de GitHub", category: "Git", run: () => { this.showSidebar("git"); void this.github.clone(); } },
-      { id: "debug-start", label: "Iniciar depuración", category: "Depurador", shortcut: "F6", run: () => void this.startDebugging() },
-      { id: "debug-breakpoint", label: "Poner / quitar breakpoint", category: "Depurador", shortcut: "F9", run: () => this.toggleBreakpoint() },
-      { id: "debug-condition", label: "Condición del breakpoint", category: "Depurador", shortcut: "Shift+F9", run: () => this.toggleBreakpoint(true) },
-      { id: "split-editor", label: this.panes.length > 1 ? "Quitar la división del editor" : "Dividir el editor", category: "Vista", shortcut: "Ctrl+\\", run: () => this.toggleSplit() },
+      { id: "debug-start", label: "Iniciar depuración", category: "Depurador", run: () => void this.startDebugging() },
+      { id: "debug-breakpoint", label: "Poner / quitar breakpoint", category: "Depurador", run: () => this.toggleBreakpoint() },
+      { id: "debug-condition", label: "Condición del breakpoint", category: "Depurador", run: () => this.toggleBreakpoint(true) },
+      { id: "split-editor", label: this.panes.length > 1 ? "Quitar la división del editor" : "Dividir el editor", category: "Vista", run: () => this.toggleSplit() },
+      { id: "focus-left", label: "Ir al editor izquierdo", category: "Vista", run: () => this.panes[0]?.view.focus() },
+      { id: "focus-right", label: "Ir al editor derecho", category: "Vista", run: () => this.panes[1]?.view.focus() },
       { id: "debug-stop", label: "Detener la depuración", category: "Depurador", shortcut: "Shift+F5", run: () => void this.debug.stop() },
-      { id: "toggle-terminal", label: "Mostrar / ocultar terminal", category: "Vista", shortcut: "Ctrl+J", run: () => this.toggleTerminal() },
-      { id: "agent-toggle", label: "Mostrar / ocultar agentes de IA", category: "IA", shortcut: "Ctrl+Shift+A", run: () => this.agents.toggle() },
-      { id: "agent-ask", label: "Preguntar a la IA por la selección", category: "IA", run: () => this.agents.ask() },
-      { id: "markdown-preview", label: "Vista previa de Markdown", category: "Vista", shortcut: "Ctrl+Shift+V", run: () => this.togglePreview() },
+      { id: "toggle-terminal", label: "Mostrar / ocultar terminal", category: "Vista", run: () => this.toggleTerminal() },
+      { id: "new-terminal", label: "Terminal nueva", category: "Vista", run: () => this.newTerminal() },
+      { id: "agent-toggle", label: "Mostrar / ocultar agentes de IA", category: "IA", run: () => this.toggleAgents() },
+      { id: "agent-ask", label: "Preguntar a la IA por la selección", category: "IA", run: () => void this.loadAgents().then((agents) => agents.ask()) },
+      { id: "agent-fix", label: "Arreglar los errores con IA", category: "IA", run: () => void this.fixWithAi() },
+      { id: "markdown-preview", label: "Vista previa de Markdown", category: "Vista", run: () => this.togglePreview() },
       { id: "fold-all", label: "Plegar todo", category: "Editor", shortcut: "Ctrl+Alt+[", run: () => { foldAll(this.view); this.setStatus("Todos los bloques plegados"); } },
       { id: "unfold-all", label: "Desplegar todo", category: "Editor", shortcut: "Ctrl+Alt+]", run: () => { unfoldAll(this.view); this.setStatus("Todos los bloques desplegados"); } },
 
-      { id: "lsp-definition", label: "Ir a definición", category: "LSP", shortcut: "F12", run: () => void this.lspGoTo("definition") },
-      { id: "lsp-declaration", label: "Ir a declaración", category: "LSP", shortcut: "Ctrl+Shift+F12", run: () => void this.lspGoTo("declaration") },
-      { id: "lsp-implementation", label: "Ver implementaciones", category: "LSP", shortcut: "Alt+F12", run: () => void this.showImplementations() },
-      { id: "lsp-references", label: "Ver referencias", category: "LSP", shortcut: "Shift+F12", run: () => void this.showReferences() },
-      { id: "lsp-symbols", label: "Buscar símbolos (workspace)", category: "LSP", shortcut: "Ctrl+T", run: () => this.openSymbolSearch() },
-      { id: "lsp-rename-symbol", label: "Renombrar símbolo", category: "LSP", shortcut: "Ctrl+Shift+R", run: () => void this.openSymbolRenameDialog() },
-      { id: "lsp-code-actions", label: "Acciones rápidas / fixes", category: "LSP", shortcut: "Ctrl+.", run: () => void this.openCodeActions() },
+      { id: "lsp-definition", label: "Ir a definición", category: "LSP", run: () => void this.lspGoTo("definition") },
+      { id: "lsp-declaration", label: "Ir a declaración", category: "LSP", run: () => void this.lspGoTo("declaration") },
+      { id: "lsp-implementation", label: "Ver implementaciones", category: "LSP", run: () => void this.showImplementations() },
+      { id: "lsp-references", label: "Ver referencias", category: "LSP", run: () => void this.showReferences() },
+      { id: "lsp-symbols", label: "Buscar símbolos (workspace)", category: "LSP", run: () => this.openSymbolSearch() },
+      { id: "document-symbols", label: "Símbolos del documento", category: "LSP", run: () => this.openSymbolSearch("") },
+      { id: "lsp-rename-symbol", label: "Renombrar símbolo", category: "LSP", run: () => void this.openSymbolRenameDialog() },
+      { id: "lsp-code-actions", label: "Acciones rápidas / fixes", category: "LSP", run: () => void this.openCodeActions() },
       { id: "refresh-outline", label: "Actualizar símbolos", category: "LSP", run: () => { void this.refreshOutline().then(() => this.setStatus("Símbolos actualizados")); } },
 
       { id: "run-file", label: "Ejecutar", category: "Tareas", run: () => void this.run() },
-      { id: "task-default", label: "Ejecutar el archivo o la tarea por defecto", category: "Tareas", shortcut: "F5", run: () => void this.run(true) },
+      { id: "task-default", label: "Ejecutar el archivo o la tarea por defecto", category: "Tareas", run: () => void this.run(true) },
       { id: "task-configure", label: "Ejecutar tarea: Configure", category: "Tareas", run: () => void this.openBuildPanel("configure") },
       { id: "task-build", label: "Ejecutar tarea: Build", category: "Tareas", run: () => void this.openBuildPanel("build") },
       { id: "task-run", label: "Ejecutar tarea: Run", category: "Tareas", run: () => void this.openBuildPanel("run") },
       { id: "task-test", label: "Ejecutar tarea: Test", category: "Tareas", run: () => void this.openBuildPanel("test") },
       { id: "task-stop", label: "Detener tarea en curso", category: "Tareas", run: () => void this.stopCurrentTask() },
       { id: "task-clean", label: "Limpiar artefactos", category: "Tareas", run: () => void this.cleanWorkspace() },
-      { id: "toggle-build-panel", label: "Mostrar / ocultar panel de salida", category: "Tareas", shortcut: "Ctrl+`", run: () => this.toggleBuildPanel() },
+      { id: "toggle-build-panel", label: "Mostrar / ocultar panel de salida", category: "Tareas", run: () => this.toggleBuildPanel() },
       { id: "project-config", label: "Configurar proyecto", category: "Proyecto", run: () => this.openProjectConfigDialog() },
       { id: "refresh-config", label: "Refrescar configuración del proyecto", category: "Proyecto", run: () => void this.refreshProjectConfig() },
 
       { id: "open-settings", label: "Abrir ajustes del editor", category: "Vista", run: () => this.openSettings() },
-      { id: "open-commands", label: "Abrir panel de comandos y atajos", category: "Vista", shortcut: "F1", run: () => this.openCommands() },
-      { id: "open-palette", label: "Abrir paleta de comandos", category: "Vista", shortcut: "Ctrl+Shift+P", run: () => this.openPalette() },
+      { id: "open-commands", label: "Abrir panel de comandos y atajos", category: "Vista", run: () => this.openCommands() },
+      { id: "open-palette", label: "Abrir paleta de comandos", category: "Vista", run: () => this.openPalette() },
       { id: "toggle-minimap", label: `${this.settings.minimap ? "Ocultar" : "Mostrar"} minimapa`, category: "Vista", run: () => { this.settings.minimap = !this.settings.minimap; this.applySettings(this.settings.minimap ? "Minimapa activado" : "Minimapa desactivado"); } },
       { id: "toggle-sticky", label: `${this.settings.stickyScroll ? "Desactivar" : "Activar"} sticky scroll`, category: "Vista", run: () => { this.settings.stickyScroll = !this.settings.stickyScroll; this.applySettings(this.settings.stickyScroll ? "Sticky scroll activado" : "Sticky scroll desactivado"); } },
       { id: "toggle-inlay", label: `${this.settings.inlayHints ? "Desactivar" : "Activar"} inlay hints`, category: "Vista", run: () => { this.settings.inlayHints = !this.settings.inlayHints; this.applySettings(this.settings.inlayHints ? "Inlay hints activados" : "Inlay hints desactivados"); } },
     ];
-    return cmds;
+    // El depurador y el plegado tienen teclas fijas; las demás las decide `shortcuts`.
+    return cmds.map((cmd) => ({ ...cmd, shortcut: this.shortcuts.keyOf(cmd.id) ?? cmd.shortcut }));
   }
 
   /** Fuzzy match con score simple (subsecuencia + bonus por prefijo/contiguidad/word-boundary). */
@@ -1397,7 +1522,9 @@ class EditorApp {
     this.projectSearch.open(this.workspaceRoot, selected.includes("\n") ? "" : selected);
   }
 
-  private showPalette(commands: PaletteCommand[], title: string, placeholder: string): void {
+  /** Con `ordered`, a igual coincidencia se respeta el orden de `commands` en lugar del alfabético. */
+  private showPalette(commands: PaletteCommand[], title: string, placeholder: string, ordered = false): void {
+    this.paletteOrdered = ordered;
     this.closeCommands();
     this.settingsOverlay.classList.add("hidden");
     const overlay = this.mustGet<HTMLElement>("#palette-overlay");
@@ -1426,7 +1553,7 @@ class EditorApp {
       const m = this.fuzzyScore(query, hay);
       if (m) scored.push({ cmd, score: m.score, indices: this.fuzzyScore(query, cmd.label)?.indices ?? [] });
     }
-    scored.sort((a, b) => b.score - a.score || a.cmd.label.localeCompare(b.cmd.label));
+    scored.sort((a, b) => b.score - a.score || (this.paletteOrdered ? 0 : a.cmd.label.localeCompare(b.cmd.label)));
     this.paletteFiltered = scored.slice(0, 200).map((s) => s.cmd);
     // store indices for rendering by attaching a weak map-like side channel: recompute per item
     this.paletteIndex = Math.min(this.paletteIndex, Math.max(0, this.paletteFiltered.length - 1));
@@ -1555,6 +1682,44 @@ class EditorApp {
   }
   private wordHighlightExtensions(): Extension[] { return this.settings.wordHighlight ? [wordHighlightExtension()] : []; }
   private inlayHintsExtensions(): Extension[] { return this.settings.inlayHints ? [inlayHintsField] : []; }
+
+  private blameExtensions(pane: Pane): Extension[] {
+    if (!this.settings.gitBlame) return [];
+    return [blameExtension(async (contents, line) => {
+      const { path } = pane;
+      if (!path) return null;
+      const blame = await invoke<{ author: string; time: number; summary: string } | null>("git_blame", { path, contents: diskText(path, contents), line });
+      return blame && `${blame.author}, ${timeAgo(blame.time * 1000)}: ${blame.summary}`;
+    })];
+  }
+
+  private ghostExtensions(): Extension[] {
+    const model = this.settings.aiModel;
+    if (!model) return [];
+    return [ghostTextExtension({
+      complete: async (prefix, suffix, singleLine) => {
+        try {
+          const text = await invoke<string | null>("ollama_complete", { model, prefix, suffix, singleLine });
+          this.aiError = "";
+          return text;
+        } catch (err) {
+          // Se repetiría con cada tecla.
+          if (this.aiError !== String(err)) this.setStatus(`Autocompletado con IA: ${String(err)}`);
+          this.aiError = String(err);
+          return null;
+        }
+      },
+      cancel: () => void invoke("ollama_cancel"),
+    })];
+  }
+
+  /** Marca las líneas que cambiaron respecto a Git en el archivo de `pane`. */
+  private async loadGitBase(pane: Pane): Promise<void> {
+    const { path } = pane;
+    if (!path) return;
+    const base = await invoke<string | null>("git_base", { path }).catch(() => null);
+    if (pane.path === path && this.panes.includes(pane)) pane.view.dispatch({ effects: setGitBase.of(base?.replace(/\r\n/g, "\n") ?? null) });
+  }
 
   /** Pide al servidor las inlay hints y las pinta sobre el documento activo. */
   private async refreshInlayHints(): Promise<void> {
@@ -1688,13 +1853,15 @@ class EditorApp {
       this.inlayHintsCompartment.reconfigure(this.inlayHintsExtensions()),
       this.themeCompartment.reconfigure(this.editorThemeExtension()),
     ];
-    for (const pane of this.panes) pane.view.dispatch({ effects });
+    for (const pane of this.panes) {
+      pane.view.dispatch({ effects: [...effects, this.blameCompartment.reconfigure(this.blameExtensions(pane)), this.ghostCompartment.reconfigure(this.ghostExtensions())] });
+    }
     for (const notebook of this.notebooks.values()) notebook.applySettings();
     this.syncSettingsControls(); saveSettings(this.settings); this.applyVisualSettings();
     this.scheduleInlayHints(150);
     if (status) this.setStatus(status);
   }
-  private applyVisualSettings(): void { this.terminal.refreshTheme(); this.debug.console.refreshTheme(); this.agents.refreshTheme(); for (const pane of this.panes) pane.sticky.setEnabled(this.settings.stickyScroll); this.minimap.setEnabled(this.settings.minimap); }
+  private applyVisualSettings(): void { this.terminal.refreshTheme(); this.debug.console.refreshTheme(); this.agents?.refreshTheme(); for (const pane of this.panes) pane.sticky.setEnabled(this.settings.stickyScroll); this.minimap.setEnabled(this.settings.minimap); }
 
   /** Estado detallado del editor, ahora dentro del panel de Comandos. */
   private renderCommandsStatus(): void {
@@ -1730,11 +1897,13 @@ class EditorApp {
     this.wordHighlightCheckbox.checked = this.settings.wordHighlight; this.stickyScrollCheckbox.checked = this.settings.stickyScroll; this.minimapCheckbox.checked = this.settings.minimap;
     this.autoSaveCheckbox.checked = this.settings.autoSave;
     this.inlayHintsCheckbox.checked = this.settings.inlayHints;
+    this.gitBlameCheckbox.checked = this.settings.gitBlame;
+    this.updatesCheckbox.checked = this.settings.checkUpdates;
     this.renderCommandsStatus();
   }
-  private openSettings(): void { this.commandsOverlay.classList.add("hidden"); this.syncSettingsControls(); this.settingsOverlay.classList.remove("hidden"); this.uiThemeGrid.querySelector<HTMLInputElement>("input:checked")!.focus(); this.setStatus("Ajustes del editor"); }
+  private openSettings(): void { this.commandsOverlay.classList.add("hidden"); this.syncSettingsControls(); void this.renderAiModels(); this.settingsOverlay.classList.remove("hidden"); this.uiThemeGrid.querySelector<HTMLInputElement>("input:checked")!.focus(); this.setStatus("Ajustes del editor"); }
   private closeSettings(): void { this.settingsOverlay.classList.add("hidden"); this.view.focus(); }
-  private openCommands(): void { this.settingsOverlay.classList.add("hidden"); this.renderCommandsStatus(); this.commandsOverlay.classList.remove("hidden"); this.commandsDoneBtn.focus(); this.setStatus("Comandos y atajos"); }
+  private openCommands(): void { this.settingsOverlay.classList.add("hidden"); this.renderCommandsStatus(); this.shortcuts.render(this.buildPaletteCommands()); this.commandsOverlay.classList.remove("hidden"); this.commandsDoneBtn.focus({ preventScroll: true }); this.commandsOverlay.firstElementChild!.scrollTop = 0; this.setStatus("Comandos y atajos"); }
   private closeCommands(): void { this.commandsOverlay.classList.add("hidden"); this.view.focus(); }
 
   private bindEvents(): void {
@@ -1817,18 +1986,24 @@ class EditorApp {
     this.autoSaveCheckbox.addEventListener("change", () => { this.settings.autoSave = this.autoSaveCheckbox.checked; this.applySettings(this.settings.autoSave ? "Autoguardado activado" : "Autoguardado desactivado"); this.scheduleAutoSave(); });
     this.inlayHintsCheckbox.addEventListener("change", () => { this.settings.inlayHints = this.inlayHintsCheckbox.checked; this.applySettings(this.settings.inlayHints ? "Inlay hints activados" : "Inlay hints desactivados"); });
 
+    this.gitBlameCheckbox.addEventListener("change", () => { this.settings.gitBlame = this.gitBlameCheckbox.checked; this.applySettings(this.settings.gitBlame ? "Autor de la línea activado" : "Autor de la línea desactivado"); });
+    this.updatesCheckbox.addEventListener("change", () => { this.settings.checkUpdates = this.updatesCheckbox.checked; this.applySettings(this.settings.checkUpdates ? "Aviso de versiones nuevas activado" : "Aviso de versiones nuevas desactivado"); });
+    this.aiModelSelect.addEventListener("change", () => void this.chooseAiModel(this.aiModelSelect.value));
+
     // Build / tasks panel
     on("#tab-files", () => this.showSidebar("files"));
     on("#tab-git", () => this.showSidebar("git"));
     on("#btn-diff-close", () => { this.mustGet<HTMLElement>("#diff-panel").classList.add("hidden"); this.view.focus(); });
     on("#btn-toggle-terminal", () => this.toggleTerminal());
     on("#btn-terminal-close", () => this.toggleTerminal());
-    on("#btn-terminal-restart", () => void this.startTerminal());
+    on("#btn-terminal-restart", () => void this.terminal.restart());
+    on("#btn-terminal-new", () => void this.terminal.add());
+    on("#btn-build-fix", () => void this.fixWithAi());
     on("#btn-debug", () => void this.startDebugging());
     on("#lsp-info", () => void this.lsp.install());
     this.bindPanelDivider();
     this.bindAgentDivider();
-    on("#btn-toggle-agent", () => this.agents.toggle());
+    on("#btn-toggle-agent", () => this.toggleAgents());
     on("#btn-markdown-preview", () => this.togglePreview());
     on("#btn-run", () => void this.run());
     on("#btn-start-folder", () => void this.openFolder());
@@ -1887,6 +2062,7 @@ class EditorApp {
   }
 
   private handleGlobalKeydown(event: KeyboardEvent): void {
+    if (this.shortcuts.capture(event)) return;
     const settingsOpen = !this.settingsOverlay.classList.contains("hidden");
     const commandsOpen = !this.commandsOverlay.classList.contains("hidden");
     const paletteOpen = !this.mustGet<HTMLElement>("#palette-overlay").classList.contains("hidden");
@@ -1904,69 +2080,34 @@ class EditorApp {
         }
       }
     }
-    const mod = event.ctrlKey || event.metaKey;
-    if (mod && event.shiftKey && event.key.toLowerCase() === "p") {
-      event.preventDefault();
-      if (paletteOpen) this.closePalette(); else this.openPalette();
-      return;
-    }
-    if (event.key === "F1") { event.preventDefault(); if (commandsOpen) this.closeCommands(); else this.openCommands(); return; }
-    if (mod && !event.shiftKey && event.key === "`") { event.preventDefault(); this.toggleBuildPanel(); return; }
-    if (mod && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "j") { event.preventDefault(); event.stopPropagation(); this.toggleTerminal(); return; }
-    // El resto de atajos (Ctrl+R, Ctrl+O, F2…) pertenecen a la shell o al programa que corre en ella.
     if (this.handleDebugKey(event)) return;
-    if (mod && event.shiftKey && !event.altKey && event.key.toLowerCase() === "a") { event.preventDefault(); event.stopPropagation(); this.agents.toggle(); return; }
-    if ((event.target as Element | null)?.closest?.("#terminal-panel, #debug-console, #agent-terminals")) return;
-    if (settingsOpen || commandsOpen || paletteOpen) return;
-    const modalOpen = ["#rename-overlay", "#new-item-overlay", "#lsp-results-overlay", "#symbol-search-overlay", "#symbol-rename-overlay", "#code-actions-overlay", "#new-project-overlay", "#project-config-overlay", "#project-search-overlay"].some((sel) => {
-      const el = document.querySelector(sel);
-      return !!el && !el.classList.contains("hidden");
-    });
-    if (modalOpen) return;
-    if (event.key === "F6") { event.preventDefault(); void this.startDebugging(); return; }
-    if (event.key === "F9") { event.preventDefault(); this.toggleBreakpoint(event.shiftKey); return; }
-    if (event.key === "F5") { event.preventDefault(); void this.run(true); return; }
-    if (event.key === "F12") {
-      event.preventDefault();
-      if (event.shiftKey && (event.ctrlKey || event.metaKey)) void this.lspGoTo("declaration");
-      else if (event.altKey) void this.showImplementations();
-      else if (event.shiftKey) void this.showReferences();
-      else void this.lspGoTo("definition");
-      return;
+    const shortcut = this.shortcuts.match(event);
+    if (!shortcut) return;
+    const { id, everywhere } = shortcut;
+    if (id === "open-palette" && paletteOpen) { event.preventDefault(); this.closePalette(); return; }
+    if (id === "open-commands" && commandsOpen) { event.preventDefault(); this.closeCommands(); return; }
+    if (!everywhere) {
+      // El resto de atajos (Ctrl+R, Ctrl+O, F2…) pertenecen a la shell o al programa que corre en ella.
+      if ((event.target as Element | null)?.closest?.("#terminal-panel, #debug-console, #agent-terminals")) return;
+      if (settingsOpen || commandsOpen || paletteOpen) return;
+      const modalOpen = ["#rename-overlay", "#new-item-overlay", "#lsp-results-overlay", "#symbol-search-overlay", "#symbol-rename-overlay", "#code-actions-overlay", "#new-project-overlay", "#project-config-overlay", "#project-search-overlay"].some((sel) => {
+        const el = document.querySelector(sel);
+        return !!el && !el.classList.contains("hidden");
+      });
+      if (modalOpen) return;
+      // Fuera de un archivo Markdown, esa combinación pega sin formato.
+      if (id === "markdown-preview" && !(this.activePath && isMarkdown(this.activePath))) return;
     }
-    if (event.key === "F2") {
-      event.preventDefault();
-      const row = (document.activeElement as HTMLElement | null)?.closest?.(".tree-item") as HTMLElement | null;
-      if (row?.dataset.path) {
-        this.openRenameDialog({
-          name: row.dataset.name ?? basename(row.dataset.path),
-          path: row.dataset.path,
-          is_dir: row.dataset.isDir === "true",
-        });
-      } else {
-        this.openRenameDialog();
-      }
-      return;
-    }
-    if (event.shiftKey && event.altKey && !mod && event.code === "KeyF") { event.preventDefault(); void this.formatDocument(); return; }
-    if (!mod) return;
-    const key = event.key.toLowerCase();
-    if (key === "\\" && !event.altKey) { event.preventDefault(); this.toggleSplit(); }
-    else if ((key === "1" || key === "2") && !event.shiftKey && !event.altKey) { event.preventDefault(); this.panes[Number(key) - 1]?.view.focus(); }
-    else if (key === "f" && event.shiftKey) { event.preventDefault(); this.openProjectSearch(); }
-    else if (key === "g" && event.shiftKey) { event.preventDefault(); event.stopPropagation(); this.showSidebar("git"); }
-    else if (key === "v" && event.shiftKey && this.activePath && isMarkdown(this.activePath)) { event.preventDefault(); this.togglePreview(); }
-    else if (key === "p") { event.preventDefault(); void this.openQuickOpen(); }
-    else if (key === "f") { event.preventDefault(); this.openFindBar(false); }
-    else if (key === "h") { event.preventDefault(); this.openFindBar(true); }
-    else if (key === "s") { event.preventDefault(); void this.saveActiveFile(); }
-    else if (key === "o" && event.shiftKey) { event.preventDefault(); this.openSymbolSearch(""); }
-    else if (key === "o") { event.preventDefault(); void this.openFolder(); }
-    else if (key === "n" && event.shiftKey) { event.preventDefault(); this.openNewItemDialog("folder"); }
-    else if (key === "n" && event.altKey) { event.preventDefault(); this.openNewItemDialog("file"); }
-    else if (key === "t") { event.preventDefault(); this.openSymbolSearch(); }
-    else if (key === "r" && event.shiftKey) { event.preventDefault(); void this.openSymbolRenameDialog(); }
-    else if (key === "." && !event.shiftKey) { event.preventDefault(); void this.openCodeActions(); }
+    event.preventDefault();
+    event.stopPropagation();
+    this.buildPaletteCommands().find((command) => command.id === id)?.run();
+  }
+
+  /** Cambia el nombre del elemento del árbol que tiene el foco o, si no, del archivo activo. */
+  private renameFocused(): void {
+    const row = (document.activeElement as HTMLElement | null)?.closest<HTMLElement>(".tree-item");
+    if (row?.dataset.path) this.openRenameDialog({ name: row.dataset.name ?? basename(row.dataset.path), path: row.dataset.path, is_dir: row.dataset.isDir === "true" });
+    else this.openRenameDialog();
   }
 
   private async lspGoTo(kind: "definition" | "declaration"): Promise<void> {
@@ -2474,22 +2615,17 @@ class EditorApp {
     }
     this.showBottomPanel("#terminal-panel");
     this.terminal.show();
-    this.terminal.focus();
-    if (!this.terminal.hasSession()) void this.startTerminal();
   }
 
-  private async startTerminal(): Promise<void> {
-    const cwd = this.workspaceRoot;
-    try {
-      await this.terminal.start((options) => invoke<number>("terminal_open", { cwd, ...options }));
-      this.terminal.focus();
-    } catch (err) {
-      this.setStatus(`No se pudo abrir la terminal: ${String(err)}`);
-    }
+  private newTerminal(): void {
+    const first = !this.terminal.isVisible();
+    this.showBottomPanel("#terminal-panel");
+    // Al mostrarse sin ninguna abierta, el panel ya crea la primera.
+    if (first && !this.terminal.hasTabs()) this.terminal.show(); else void this.terminal.add();
   }
 
   private toggleBreakpoint(withCondition = false): void {
-    if (!this.activePath || !canDebug(this.activePath)) { this.setStatus("Abre un archivo de C, C++, Python o JavaScript para poner breakpoints"); return; }
+    if (!this.activePath || !canDebug(this.activePath)) { this.setStatus("Abre un archivo de C, C++, Python, JavaScript o TypeScript para poner breakpoints"); return; }
     if (withCondition) editConditionAtCursor(this.view); else toggleBreakpointAtCursor(this.view);
   }
 
@@ -2539,6 +2675,52 @@ class EditorApp {
   // Agentes de IA y vista previa
   // -------------------------
 
+  private loadAgents(): Promise<AgentPanel> {
+    return (this.agentsLoading ??= import("./editor/agentPanel").then(({ AgentPanel }) => (this.agents = new AgentPanel(this.mustGet<HTMLElement>("#agent-panel"), {
+      root: () => this.workspaceRoot,
+      context: () => this.agentContext(),
+      projectFiles: async () => (this.workspaceRoot ? listProjectFiles(this.workspaceRoot) : []),
+      unsavedFiles: () => this.unsavedFiles(),
+      openFile: (path) => void this.openFile(path),
+      insertCode: (code) => this.insertCode(code),
+      openFolder: () => void this.openFolder(),
+      setStatus: (message) => this.setStatus(message),
+      onFilesChanged: async () => { await this.syncOpenFilesFromDisk(); await this.renderFileTree(); await this.git.refresh(); },
+      onVisibility: (visible) => this.onAgentVisibility(visible),
+    }))));
+  }
+
+  private toggleAgents(): void {
+    void this.loadAgents().then((agents) => agents.toggle());
+  }
+
+  private loadPreview(): Promise<MarkdownPreview> {
+    return (this.previewLoading ??= import("./editor/markdownPreview").then(({ MarkdownPreview }) => (this.preview = new MarkdownPreview(this.mustGet<HTMLElement>("#markdown-preview"), {
+      imageUrl: (target) => invoke<string>("preview_url", { root: this.workspaceRoot, path: this.besideActiveFile(target) }),
+      openFile: (target) => void this.openFile(this.besideActiveFile(target)),
+    }))));
+  }
+
+  /** Pide al agente que arregle `problem` o, sin él, lo último que falló o los errores del archivo abierto. */
+  private async fixWithAi(problem?: { path: string; line: number; column: number; message: string }): Promise<void> {
+    const root = this.workspaceRoot;
+    if (!root) { this.setStatus("Abre una carpeta para pedir ayuda a la IA"); return; }
+    const place = (item: { path: string; line: number; column: number; message: string }) => `${relativePath(resolveProblemPath(item.path, root), root)}:${item.line}:${item.column}: ${item.message}`;
+    const path = this.activePath;
+    const errors = path ? this.diagnostics.filter(({ severity }) => severity === 1).slice(0, 20)
+      .map(({ range, message }) => place({ path, line: range.start.line + 1, column: range.start.character + 1, message })) : [];
+    let text: string;
+    if (problem) text = `Arregla este error:\n\n${place(problem)}`;
+    else if (this.failure) {
+      const { command, output } = this.failure;
+      const fence = "`".repeat(Math.max(3, ...[...output.matchAll(/`+/g)].map(([run]) => run.length + 1)));
+      text = `Arregla el error de esta orden: ${command}\n\n${fence}\n${output.trim().slice(-MAX_FAILURE_OUTPUT)}\n${fence}`;
+    } else if (errors.length) text = `Arregla ${errors.length === 1 ? "este error" : "estos errores"}:\n\n${errors.join("\n")}`;
+    else { this.setStatus("No hay errores que arreglar"); return; }
+    if (!(await this.saveBefore("pedir ayuda a la IA"))) return;
+    await (await this.loadAgents()).send(text);
+  }
+
   private agentContext(): EditorContext | null {
     const file = this.getActiveFile();
     if (!file) return null;
@@ -2579,7 +2761,7 @@ class EditorApp {
       resize(panel.offsetWidth + (e.key === "ArrowLeft" ? 24 : -24));
       save();
     });
-    if (saved.open) this.agents.show(false);
+    if (saved.open) void this.loadAgents().then((agents) => agents.show(false));
   }
 
   /** Ruta de `target`, que en un archivo Markdown es relativa a su carpeta o, con `/`, al proyecto. */
@@ -2605,7 +2787,8 @@ class EditorApp {
     const button = this.mustGet<HTMLElement>("#btn-markdown-preview");
     button.classList.toggle("hidden", !path);
     button.setAttribute("aria-pressed", String(this.previewOpen));
-    this.preview.attach(path && this.previewOpen ? this.view : null, path ?? "");
+    if (!path || !this.previewOpen) { this.preview?.attach(null, ""); return; }
+    void this.loadPreview().then((preview) => { if (this.previewOpen && this.activePath === path) preview.attach(this.view, path); });
   }
 
   private showBuildPanel(): void {
@@ -2642,7 +2825,7 @@ class EditorApp {
       if (await this.saveBefore("depurar")) await this.debug.start({ root, file });
       return;
     }
-    if (kind) { this.setStatus("Los cuadernos y las páginas HTML no se depuran aquí: abre un archivo de C, C++, Python o JavaScript"); return; }
+    if (kind) { this.setStatus("Los cuadernos y las páginas HTML no se depuran aquí: abre un archivo de C, C++, Python, JavaScript o TypeScript"); return; }
     if (!root) { this.setStatus("Abre una carpeta para depurar"); return; }
     // Se compila lo que hay en disco: sin guardar, las líneas no coincidirían.
     if (!(await this.saveBefore("depurar"))) return;
@@ -2716,6 +2899,7 @@ class EditorApp {
     output.textContent = "";
     this.problems.reset();
     this.renderProblems();
+    this.setFailure(null);
     const result = await start();
     this.currentTask = null;
     this.taskRunning = false;
@@ -2736,7 +2920,13 @@ class EditorApp {
     status.textContent = `${label}: ${outcome} · ${result.command}`;
     status.classList.add(result.ok ? "is-match" : "is-error");
     this.setStatus(`${label}: ${outcome}`);
+    this.setFailure(result.ok || this.taskStopping ? null : { command: result.command, output: result.output });
     return result.ok;
+  }
+
+  private setFailure(failure: { command: string; output: string } | null): void {
+    this.failure = failure;
+    this.mustGet<HTMLElement>("#btn-build-fix").classList.toggle("hidden", !failure);
   }
 
   private setTaskControls(running: boolean, interactive: boolean): void {
@@ -2859,7 +3049,17 @@ class EditorApp {
     info.append(where, message);
     row.append(badge, info);
     row.onclick = () => void this.openProblem(problem);
-    return row;
+    if (problem.severity === "note") return row;
+    const line = document.createElement("div");
+    line.className = "problem-line";
+    const fix = document.createElement("button");
+    fix.type = "button";
+    fix.className = "btn btn-small";
+    fix.textContent = "Arreglar con IA";
+    fix.setAttribute("aria-label", `Arreglar con IA: ${problem.message}`);
+    fix.onclick = () => void this.fixWithAi(problem);
+    line.append(row, fix);
+    return line;
   }
 
   private async openProblem(problem: Problem): Promise<void> {
@@ -2911,7 +3111,7 @@ class EditorApp {
     if (defaultBtn) {
       const label = task === "configure" ? "Configure" : task === "build" ? "Build" : task === "run" ? "Run" : "Test";
       defaultBtn.querySelector("span")!.textContent = label;
-      defaultBtn.title = `Ejecutar tarea por defecto: ${label} (F5)`;
+      defaultBtn.title = this.shortcuts.describe(`Ejecutar tarea por defecto: ${label}`, "task-default");
     }
   }
 
@@ -3000,7 +3200,8 @@ class EditorApp {
       (action) => action.edits.length > 0 || !!action.command,
     );
 
-    if (actions.length === 0) {
+    const broken = this.diagnostics.find(({ range }) => range.start.line <= pos.line && range.end.line >= pos.line);
+    if (actions.length === 0 && !broken) {
       this.setStatus("No hay acciones rápidas en esta posición ");
       return;
     }
@@ -3008,7 +3209,7 @@ class EditorApp {
     const overlay = this.mustGet<HTMLElement>("#code-actions-overlay");
     const count = this.mustGet<HTMLElement>("#code-actions-count");
     const list = this.mustGet<HTMLElement>("#code-actions-list");
-    count.textContent = `${actions.length} acción(es) disponible(s)`;
+    count.textContent = actions.length ? `${actions.length} acción(es) disponible(s)` : "El servidor de lenguaje no propone ninguna";
     list.textContent = "";
 
     const close = () => {
@@ -3057,6 +3258,24 @@ class EditorApp {
       button.onclick = () => void apply(action);
       list.appendChild(button);
     });
+    if (broken) {
+      const ask = document.createElement("button");
+      ask.type = "button";
+      ask.className = "code-action-item";
+      const title = document.createElement("strong");
+      title.textContent = "Arreglar con IA";
+      const detail = document.createElement("small");
+      detail.textContent = broken.message;
+      const info = document.createElement("span");
+      info.className = "code-action-info";
+      info.append(title, detail);
+      const badge = document.createElement("span");
+      badge.className = "code-action-badge";
+      badge.append(icon("message-square"));
+      ask.append(badge, info);
+      ask.onclick = () => { close(); void this.fixWithAi({ path: active.path, line: broken.range.start.line + 1, column: broken.range.start.character + 1, message: broken.message }); };
+      list.appendChild(ask);
+    }
 
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") { e.preventDefault(); close(); this.view.focus(); return; }

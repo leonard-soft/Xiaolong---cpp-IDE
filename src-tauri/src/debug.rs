@@ -1,7 +1,7 @@
 use crate::lsp::{read_message, write_message};
 use crate::project_settings::debug_program;
 use crate::terminal::{self, TerminalState};
-use crate::tools::{find_program, find_python};
+use crate::tools::{find_node, find_python};
 use portable_pty::CommandBuilder;
 use serde::Serialize;
 use serde_json::Value;
@@ -112,8 +112,8 @@ fn check_gdb() -> Result<(), String> {
 fn script_command(root: Option<&Path>, file: &Path, scripts: &Path) -> Result<(OsString, Vec<OsString>), String> {
     match file.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase().as_str() {
         "py" => Ok((find_python(root, file)?.into(), vec!["-u".into(), "-c".into(), PYTHON_ADAPTER.into(), file.into()])),
-        "js" | "mjs" | "cjs" => {
-            let node = find_program(&["node"]).ok_or("No se encontró Node.js. Instálalo para depurar JavaScript")?;
+        "js" | "mjs" | "cjs" | "ts" | "mts" | "cts" => {
+            let node = find_node(file)?;
             std::fs::create_dir_all(scripts).map_err(|e| e.to_string())?;
             let adapter = scripts.join("jsdebug.cjs");
             std::fs::write(&adapter, NODE_ADAPTER).map_err(|e| e.to_string())?;
@@ -374,7 +374,11 @@ mod tests {
     #[test]
     fn debugs_javascript() {
         let code = "function doble(n) {\n  const r = n * 2;\n  return r;\n}\nlet total = 0;\nfor (let i = 0; i < 5; i++) {\n  total += doble(i);\n}\nconsole.log(total);\nnull.x;\n";
-        for name in ["prueba.cjs", "prueba.mjs"] {
+        let typed = code.replace("(n)", "(n: number): number");
+        let mut cases = vec![("prueba.cjs", code), ("prueba.mjs", code)];
+        // Con un Node.js antiguo, TypeScript no se puede ejecutar.
+        if find_node(Path::new("prueba.cts")).is_ok() { cases.push(("prueba.cts", &typed)); }
+        for (name, code) in cases {
             let mut client = Client::start(name, code, json!([{ "line": 2, "condition": "n === 3" }]));
             let (reason, function, line, variables) = client.stopped();
             assert_eq!((reason.as_str(), function.as_str(), line), ("breakpoint", "doble", 2));
@@ -386,7 +390,7 @@ mod tests {
             assert_eq!(client.stopped().2, 6);
             client.go("continue");
             // En un módulo ES, Node captura el error y el programa termina sin detenerse.
-            if name.ends_with("cjs") {
+            if !name.ends_with("mjs") {
                 let (reason, _, line, _) = client.stopped();
                 assert_eq!((reason.as_str(), line), ("exception", 10));
                 client.go("continue");

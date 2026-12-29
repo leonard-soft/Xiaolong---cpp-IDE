@@ -9,6 +9,7 @@ import { lineDiff } from "./lineDiff";
 import { renderMarkdown } from "./markdown";
 import { relativePath } from "./projectSearch";
 import { TerminalPanel } from "./terminal";
+import { timeAgo } from "./time";
 import { basename } from "./workspace";
 
 /** Archivo activo y, si hay, el tramo seleccionado. */
@@ -35,9 +36,16 @@ type Turn = {
   tools: Map<string, ToolRow>;
   plan: HTMLElement | null;
   /** Bloque de texto o de razonamiento que aún está creciendo. */
-  open: { kind: "text" | "thought"; el: HTMLElement; text: string } | null;
+  open: { block: TextBlock; el: HTMLElement } | null;
+  saved: SavedTurn;
 };
+type TextBlock = { kind: "text" | "thought"; text: string };
+type PlanBlock = { kind: "plan"; entries: { text: string; status: string }[] };
+type SavedTurn = { question: string; context?: string; note?: string; blocks: (TextBlock | PlanBlock | { kind: "tool"; tool: ToolUpdate })[] };
+type SavedConversation = { id: string; root: string; agent: string; title: string; updated: number; session: string; turns: SavedTurn[] };
+type SavedSummary = Pick<SavedConversation, "id" | "agent" | "title" | "updated">;
 type Conversation = {
+  id: string;
   agent: AgentInfo;
   root: string;
   connection: AgentConnection | null;
@@ -49,6 +57,9 @@ type Conversation = {
   options: AgentOption[];
   commands: AgentCommand[];
   requests: Map<string, HTMLElement>;
+  /** Sesión del agente, vacía hasta que la comunica. */
+  session: string;
+  turns: SavedTurn[];
 };
 type Suggestion = { label: string; detail: string; insert: string };
 
@@ -57,6 +68,11 @@ const MODELS_KEY = "cpp-ide.agent-models.v1";
 const MAX_SELECTION = 20_000;
 const MAX_OUTPUT = 20_000;
 const MAX_DIFF_LINES = 400;
+/** Al guardar una conversación se recortan las salidas y los cambios enormes. */
+const MAX_SAVED_OUTPUT = 4_000;
+const MAX_SAVED_DIFF = 40_000;
+const MAX_SAVED_TURNS = 100;
+const MAX_RECENT = 6;
 const TOOL_ICONS: Record<ToolKind, IconName> = { read: "file", edit: "pencil", execute: "terminal", search: "search", fetch: "globe", other: "hammer" };
 /** Agentes que se sugieren cuando no están instalados. */
 const SUGGESTED = ["claude", "opencode", "kimi", "codex", "gemini", "cursor", "copilot"];
@@ -81,6 +97,19 @@ function readStored<T>(key: string, fallback: T): T {
 
 function store(key: string, value: unknown): void {
   try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* sin localStorage solo dura la sesión */ }
+}
+
+/** Copia de una respuesta sin las salidas y los cambios que ocuparían demasiado. */
+function compactTurn(turn: SavedTurn): SavedTurn {
+  return {
+    ...turn,
+    blocks: turn.blocks.map((block) => {
+      if (block.kind !== "tool") return block;
+      const { output, diffs, ...tool } = block.tool;
+      const size = (diffs ?? []).reduce((total, diff) => total + diff.before.length + diff.after.length, 0);
+      return { kind: "tool", tool: { ...tool, output: output?.slice(0, MAX_SAVED_OUTPUT), diffs: size > MAX_SAVED_DIFF ? undefined : diffs } };
+    }),
+  };
 }
 
 /** Panel para conversar con los agentes de IA instalados en el equipo. */
@@ -141,17 +170,16 @@ export class AgentPanel {
   }
 
   toggle(): void {
-    if (this.isVisible()) this.hide(); else this.show();
+    if (this.isVisible()) this.hide(); else void this.show();
   }
 
-  show(focus = true): void {
+  async show(focus = true): Promise<void> {
     if (!this.isVisible()) {
       this.panel.classList.remove("hidden");
       this.host.onVisibility(true);
-      void this.detect().then(() => { if (focus) this.focus(); });
-    } else if (focus) {
-      this.focus();
+      await this.detect();
     }
+    if (focus) this.focus();
   }
 
   hide(): void {
@@ -162,8 +190,18 @@ export class AgentPanel {
   /** Abre el chat con el tramo seleccionado listo para preguntar por él. */
   ask(): void {
     this.useContext = true;
-    this.show();
+    void this.show();
     this.refreshContext();
+  }
+
+  /** Abre el chat y envía `text`; si no hay agente elegido o está ocupado, lo deja escrito. */
+  async send(text: string): Promise<void> {
+    await this.show(false);
+    if (this.current?.protocol && this.host.root()) { this.mode = "chat"; this.render(); }
+    if (this.mode === "chat" && this.host.root() && !this.conversation()?.turn) { await this.submit(text, false); return; }
+    this.input.value = text;
+    this.resizeInput();
+    this.host.setStatus(this.mode === "chat" ? "El agente está ocupado: el mensaje queda escrito para después" : "Elige un agente y envía el mensaje");
   }
 
   refreshTheme(): void {
@@ -288,13 +326,18 @@ export class AgentPanel {
     if (!this.current || !root) return null;
     let conversation = this.conversations.get(this.current.id);
     if (!conversation) {
-      conversation = {
-        agent: this.current, root, connection: null, ready: null, starting: false, log: make("div", "agent-log"), turn: null,
-        cancelled: false, options: [], commands: [], requests: new Map(),
-      };
+      conversation = this.createConversation(this.current, root);
       this.conversations.set(this.current.id, conversation);
     }
     return conversation;
+  }
+
+  private createConversation(agent: AgentInfo, root: string): Conversation {
+    return {
+      id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`,
+      agent, root, connection: null, ready: null, starting: false, log: make("div", "agent-log"), turn: null,
+      cancelled: false, options: [], commands: [], requests: new Map(), session: "", turns: [],
+    };
   }
 
   private isShown(conversation: Conversation): boolean {
@@ -327,6 +370,80 @@ export class AgentPanel {
     }
     empty.append(make("p", "", `${conversation.agent.name} puede leer y cambiar los archivos de ${basename(conversation.root)}`), ideas);
     conversation.log.replaceChildren(empty);
+    void this.renderRecent(conversation, empty);
+  }
+
+  // -------------------------
+  // Conversaciones guardadas
+  // -------------------------
+
+  private async renderRecent(conversation: Conversation, empty: HTMLElement): Promise<void> {
+    const saved = await invoke<SavedSummary[]>("conversation_list", { root: conversation.root }).catch(() => []);
+    if (!saved.length || !empty.isConnected) return;
+    const list = make("div", "agent-list");
+    list.append(...saved.slice(0, MAX_RECENT).map((summary) => {
+      const row = make("div", "agent-recent");
+      const open = button("", "agent-row", () => void this.openSaved(summary.id));
+      const agent = this.agents.find(({ id }) => id === summary.agent)?.name ?? summary.agent;
+      open.append(make("span", "agent-row-name", summary.title), make("span", "agent-row-detail", `${agent}, ${timeAgo(summary.updated)}`));
+      open.title = summary.title;
+      const remove = button("", "icon-btn", () => {
+        void invoke("conversation_delete", { id: summary.id }).then(() => row.remove(), (err: unknown) => this.host.setStatus(`No se pudo borrar: ${String(err)}`));
+      });
+      remove.append(icon("x"));
+      remove.title = "Borrar esta conversación";
+      remove.setAttribute("aria-label", `Borrar la conversación: ${summary.title}`);
+      row.append(open, remove);
+      return row;
+    }));
+    empty.append(make("h3", "agent-subtitle", "Conversaciones anteriores"), list);
+  }
+
+  private async openSaved(id: string): Promise<void> {
+    let saved: SavedConversation;
+    try {
+      saved = await invoke<SavedConversation>("conversation_read", { id });
+    } catch (err) {
+      this.host.setStatus(String(err));
+      return;
+    }
+    const agent = this.installed().find((known) => known.id === saved.agent && known.protocol);
+    if (!agent) { this.host.setStatus("El agente de esa conversación ya no está instalado"); return; }
+    if (this.host.root() !== saved.root) return;
+    const previous = this.conversations.get(agent.id);
+    if (previous?.turn) { this.host.setStatus(`${agent.name} todavía está respondiendo en otra conversación`); return; }
+    previous?.connection?.close();
+    const conversation = { ...this.createConversation(agent, saved.root), id: saved.id, session: saved.session, turns: saved.turns };
+    for (const turn of saved.turns) this.replay(conversation, turn);
+    this.conversations.set(agent.id, conversation);
+    this.choose(agent);
+  }
+
+  private replay(conversation: Conversation, saved: SavedTurn): void {
+    const { el, turn } = this.createTurn(saved.question, saved.context);
+    for (const block of saved.blocks) {
+      if (block.kind === "tool") this.updateTool(conversation, turn, block.tool, false);
+      else if (block.kind === "plan") this.updatePlan(turn, block.entries);
+      else this.paintBlock(conversation, block, this.openBlock(turn, block.kind));
+    }
+    this.finishTools(turn, true);
+    if (saved.note) el.append(make("p", "agent-progress", saved.note));
+    this.appendChanges(el, turn, conversation);
+    conversation.log.append(el);
+  }
+
+  private async save(conversation: Conversation): Promise<void> {
+    // Sin sesión, el agente no llegó a contestar.
+    if (!conversation.session || !conversation.turns.length) return;
+    const saved: SavedConversation = {
+      id: conversation.id, root: conversation.root, agent: conversation.agent.id, session: conversation.session, updated: Date.now(),
+      title: conversation.turns[0]!.question.split("\n").filter((line) => line && !line.startsWith("```")).slice(0, 2).join(" ").slice(0, 120), turns: conversation.turns.slice(-MAX_SAVED_TURNS).map(compactTurn),
+    };
+    try {
+      await invoke("conversation_save", { conversation: saved });
+    } catch (err) {
+      this.host.setStatus(`No se pudo guardar la conversación: ${String(err)}`);
+    }
   }
 
   private startOver(): void {
@@ -346,7 +463,8 @@ export class AgentPanel {
     conversation.connection = connection;
     conversation.starting = true;
     const ready = (async () => {
-      await connection.start();
+      const resumed = await connection.start(conversation.session || undefined);
+      if (!resumed && conversation.turns.length) conversation.log.append(make("p", "agent-progress", `${conversation.agent.name} ya no conserva esta conversación: no recordará lo anterior`));
       const model = conversation.options.find(({ category }) => category === "model");
       const saved = readStored<Record<string, string>>(MODELS_KEY, {})[conversation.agent.id];
       if (model && saved && saved !== model.value && model.choices.some(({ value }) => value === saved)) await connection.setOption(model.id, saved);
@@ -379,26 +497,32 @@ export class AgentPanel {
     }
   }
 
-  private async submit(): Promise<void> {
+  private createTurn(question: string, context = ""): { el: HTMLElement; turn: Turn } {
+    const el = make("section", "agent-turn");
+    const asked = make("div", "agent-question");
+    asked.append(make("p", "", question));
+    if (context) asked.append(make("span", "agent-question-context", context));
+    const body = make("div", "agent-answer");
+    el.append(asked, body);
+    const saved: SavedTurn = { question, blocks: [] };
+    if (context) saved.context = context;
+    return { el, turn: { body, startedAt: Date.now(), tools: new Map(), plan: null, open: null, saved } };
+  }
+
+  private async submit(text = this.input.value.trim(), useContext = this.useContext): Promise<void> {
     const conversation = this.conversation();
-    const text = this.input.value.trim();
     if (!conversation || conversation.turn || !text) return;
     this.closeMenu();
-    this.input.value = "";
+    if (text === this.input.value.trim()) this.input.value = "";
     this.resizeInput();
 
-    const context = this.useContext && !text.startsWith("/") ? this.host.context() : null;
+    const context = useContext && !text.startsWith("/") ? this.host.context() : null;
     conversation.log.querySelector(".agent-empty")?.remove();
     for (const old of conversation.log.querySelectorAll(":scope > .agent-error")) old.remove();
-    const el = make("section", "agent-turn");
-    const question = make("div", "agent-question");
-    question.append(make("p", "", text));
-    if (context) question.append(make("span", "agent-question-context", this.contextLabel(context)));
-    const body = make("div", "agent-answer");
+    const { el, turn } = this.createTurn(text, context ? this.contextLabel(context) : "");
     const progress = make("p", "agent-progress", "Trabajando");
-    el.append(question, body, progress);
+    el.append(progress);
     conversation.log.append(el);
-    const turn: Turn = { body, startedAt: Date.now(), tools: new Map(), plan: null, open: null };
     conversation.turn = turn;
     conversation.cancelled = false;
     this.refreshRunning(conversation);
@@ -416,9 +540,16 @@ export class AgentPanel {
     progress.remove();
     this.finishTools(turn, error !== null || conversation.cancelled);
     const seconds = Math.max(1, Math.round((Date.now() - turn.startedAt) / 1000));
-    if (conversation.cancelled) el.append(make("p", "agent-progress", `Detenido a los ${seconds} s`));
+    if (conversation.cancelled) {
+      turn.saved.note = `Detenido a los ${seconds} s`;
+      el.append(make("p", "agent-progress", turn.saved.note));
+    }
     else if (error) this.showError(conversation, el, error, text);
     this.appendChanges(el, turn, conversation);
+    if (error === null || turn.saved.blocks.length) {
+      conversation.turns.push(turn.saved);
+      void this.save(conversation);
+    }
     this.refreshRunning(conversation);
     if (this.isShown(conversation)) this.keepBottom();
     else this.host.setStatus(`${conversation.agent.name} terminó de responder`);
@@ -512,13 +643,14 @@ export class AgentPanel {
   private onEvent(conversation: Conversation, event: AgentEvent): void {
     switch (event.type) {
       case "options": conversation.options = event.options; this.renderOptions(conversation); return;
+      case "session": conversation.session = event.id; return;
       case "commands": conversation.commands = event.commands; return;
       case "exit":
         for (const el of conversation.requests.values()) el.remove();
         conversation.requests.clear();
         conversation.connection = null;
         conversation.ready = null;
-        if (!conversation.turn) conversation.log.append(make("p", "agent-progress", "La sesión terminó. Tu próximo mensaje empezará otra"));
+        if (!conversation.turn) conversation.log.append(make("p", "agent-progress", "La sesión terminó. Tu próximo mensaje la retomará"));
         return;
       case "request-closed":
         conversation.requests.get(event.id)?.remove();
@@ -530,11 +662,12 @@ export class AgentPanel {
     if (!turn) return;
     switch (event.type) {
       case "text": case "thought":
-        if (turn.open?.kind !== event.type) {
+        if (turn.open?.block.kind !== event.type) {
           this.paint(conversation);
-          turn.open = { kind: event.type, text: "", el: this.openBlock(turn, event.type) };
+          turn.open = { block: { kind: event.type, text: "" }, el: this.openBlock(turn, event.type) };
+          turn.saved.blocks.push(turn.open.block);
         }
-        turn.open.text += event.text;
+        turn.open.block.text += event.text;
         this.schedulePaint(conversation);
         break;
       case "tool": this.paint(conversation); turn.open = null; this.updateTool(conversation, turn, event.tool); break;
@@ -575,15 +708,19 @@ export class AgentPanel {
     const open = conversation.turn?.open;
     if (!open) return;
     const pinned = this.atBottom();
-    if (open.kind === "thought") {
-      const first = open.text.trim().split("\n")[0]!.replace(/[*_`#]/g, "").slice(0, 120);
-      if (first) open.el.previousElementSibling!.querySelector("span")!.textContent = first;
+    this.paintBlock(conversation, open.block, open.el);
+    if (pinned && this.isShown(conversation)) this.scroller.scrollTop = this.scroller.scrollHeight;
+  }
+
+  private paintBlock(conversation: Conversation, { kind, text }: TextBlock, el: HTMLElement): void {
+    if (kind === "thought") {
+      const first = text.trim().split("\n")[0]!.replace(/[*_`#]/g, "").slice(0, 120);
+      if (first) el.previousElementSibling!.querySelector("span")!.textContent = first;
     }
-    open.el.replaceChildren(renderMarkdown(open.text, {
+    el.replaceChildren(renderMarkdown(text, {
       insertCode: (code) => this.host.insertCode(code),
       openLink: (target) => this.openPath(target, conversation.root),
     }));
-    if (pinned && this.isShown(conversation)) this.scroller.scrollTop = this.scroller.scrollHeight;
   }
 
   private atBottom(): boolean {
@@ -601,17 +738,18 @@ export class AgentPanel {
     this.host.openFile(/^(\/|[A-Za-z]:[\\/])/.test(path) ? path : `${root}/${path}`);
   }
 
-  private updateTool(conversation: Conversation, turn: Turn, update: ToolUpdate): void {
+  private updateTool(conversation: Conversation, turn: Turn, update: ToolUpdate, live = true): void {
     let row = turn.tools.get(update.id);
     if (!row) {
       row = { el: make("details", "agent-tool"), tool: { id: update.id, status: "running" } };
       turn.tools.set(update.id, row);
+      turn.saved.blocks.push({ kind: "tool", tool: row.tool });
       turn.body.append(row.el);
     }
     const before = row.tool.status;
     Object.assign(row.tool, Object.fromEntries(Object.entries(update).filter(([, value]) => value !== undefined)));
     this.renderTool(row, conversation.root);
-    if (row.tool.status === "done" && before !== "done" && (row.tool.kind === "edit" || row.tool.kind === "execute")) void this.host.onFilesChanged();
+    if (live && row.tool.status === "done" && before !== "done" && (row.tool.kind === "edit" || row.tool.kind === "execute")) void this.host.onFilesChanged();
   }
 
   private renderTool({ el, tool }: ToolRow, root: string): void {
@@ -666,7 +804,13 @@ export class AgentPanel {
   }
 
   private updatePlan(turn: Turn, entries: { text: string; status: string }[]): void {
-    if (!turn.plan) { turn.plan = make("ol", "agent-plan"); turn.body.append(turn.plan); turn.open = null; }
+    if (!turn.plan) {
+      turn.plan = make("ol", "agent-plan");
+      turn.body.append(turn.plan);
+      turn.open = null;
+      turn.saved.blocks.push({ kind: "plan", entries });
+    }
+    for (const block of turn.saved.blocks) if (block.kind === "plan") block.entries = entries;
     turn.plan.replaceChildren(...entries.map(({ text, status }) => {
       const item = make("li", `is-${status}`, text);
       if (status === "done") item.prepend(icon("check"));

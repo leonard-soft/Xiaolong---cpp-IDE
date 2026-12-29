@@ -159,6 +159,48 @@ pub fn git_diff(root: String, path: String, staged: bool, untracked: bool) -> Re
     Ok(text)
 }
 
+/// Carpeta y nombre de un archivo: así sirve también si está en un submódulo o en otro repositorio.
+fn locate(path: &str) -> Result<(String, String), String> {
+    let path = Path::new(path);
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else { return Err("Ruta no válida".to_string()) };
+    Ok((dir.to_string_lossy().into_owned(), name.to_string_lossy().into_owned()))
+}
+
+/// Contenido preparado de un archivo, con el que se comparan sus cambios; `None` si Git no lo sigue o tiene conflictos.
+#[tauri::command(async)]
+pub fn git_base(path: String) -> Result<Option<String>, String> {
+    let (dir, name) = locate(&path)?;
+    let output = git(&dir, &["cat-file", "blob", &format!(":./{name}")], None, &[])?;
+    let usable = output.status.success() && output.stdout.len() <= MAX_DIFF && !output.stdout.contains(&0);
+    Ok(usable.then(|| String::from_utf8_lossy(&output.stdout).into_owned()))
+}
+
+#[derive(Serialize, Debug, PartialEq, Default)]
+pub struct Blame {
+    author: String,
+    /// Segundos desde 1970.
+    time: u64,
+    summary: String,
+    commit: String,
+}
+
+/// Autor de una línea de `contents`, que puede tener cambios sin guardar; `None` si aún no está en ningún commit.
+#[tauri::command(async)]
+pub fn git_blame(path: String, contents: String, line: u32) -> Result<Option<Blame>, String> {
+    let (dir, name) = locate(&path)?;
+    let range = format!("{line},{line}");
+    let output = git(&dir, &["blame", "--porcelain", "-L", &range, "--contents", "-", "--", &name], Some(&contents), &[])?;
+    if !output.status.success() { return Err(failure(&output)); }
+    Ok(parse_blame(&String::from_utf8_lossy(&output.stdout)))
+}
+
+fn parse_blame(text: &str) -> Option<Blame> {
+    let commit = text.split_whitespace().next()?;
+    if commit.bytes().all(|b| b == b'0') { return None; }
+    let field = |name: &str| text.lines().find_map(|line| line.strip_prefix(name)).unwrap_or_default().to_string();
+    Some(Blame { author: field("author "), time: field("author-time ").parse().unwrap_or(0), summary: field("summary "), commit: commit.chars().take(8).collect() })
+}
+
 #[tauri::command(async)]
 pub fn git_stage(root: String, paths: Vec<String>) -> Result<(), String> {
     run_on_paths(&root, &["add", "-A"], &paths)
@@ -310,6 +352,13 @@ mod tests {
         assert!(Path::new(&clone(&url, &copies, &[]).unwrap()).join(&file).is_file());
         assert!(clone(&url, &copies, &[]).unwrap_err().contains("Ya existe"));
         assert!(git_status(root.clone()).unwrap().unwrap().upstream.is_some());
+
+        let path = work.join(&file).to_string_lossy().to_string();
+        assert_eq!(git_base(path.clone()).unwrap().as_deref(), Some("uno\n"));
+        assert_eq!(git_base(work.join("ab.txt").to_string_lossy().to_string()).unwrap(), None);
+        let blame = git_blame(path.clone(), "nueva\nuno\n".into(), 2).unwrap().unwrap();
+        assert_eq!((blame.author.as_str(), blame.summary.as_str()), ("Test", "feat: añade \"a\""));
+        assert_eq!(git_blame(path, "nueva\nuno\n".into(), 1).unwrap(), None);
 
         fs::write(work.join(&file), "dos\n").unwrap();
         git_discard(root.clone(), file.clone(), false).unwrap();

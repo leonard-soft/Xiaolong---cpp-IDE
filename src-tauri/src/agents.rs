@@ -188,13 +188,18 @@ fn launch(
 }
 
 /// Abre una conversación con el agente en la carpeta `root`; sus mensajes llegan por `on_message`.
+/// `resume` es la sesión de Claude Code que se retoma; con ACP eso se pide por mensajes.
 #[tauri::command(async)]
-pub fn agent_start(app: AppHandle, agent_id: String, root: String, on_message: Channel<Value>) -> Result<u64, String> {
+pub fn agent_start(app: AppHandle, agent_id: String, root: String, resume: Option<String>, on_message: Channel<Value>) -> Result<u64, String> {
     let info = agent(&agent_id)?;
-    let (program, args, _) = info.chat.ok_or_else(|| format!("{} solo se puede usar en la terminal", info.name))?;
+    let (program, args, protocol) = info.chat.ok_or_else(|| format!("{} solo se puede usar en la terminal", info.name))?;
     let dirs = search_dirs();
     let path = find_in(&[program], dirs.iter().cloned()).ok_or_else(|| format!("No se encontró {program}"))?;
     let mut cmd = Command::new(path);
+    if let Some(session) = resume.filter(|_| protocol == Protocol::Claude) {
+        if session.is_empty() || !session.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') { return Err("Sesión no válida".to_string()); }
+        cmd.args(["--resume", &session]);
+    }
     cmd.args(args).env("PATH", search_path(&dirs)).current_dir(&root);
 
     let id = app.state::<AgentState>().next_id.fetch_add(1, Ordering::Relaxed);

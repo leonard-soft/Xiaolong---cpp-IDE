@@ -1,6 +1,4 @@
 import { completeFromList, type Completion, type CompletionContext, type CompletionResult, type CompletionSource } from "@codemirror/autocomplete";
-import { cpp } from "@codemirror/lang-cpp";
-import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { LanguageDescription } from "@codemirror/language";
 import { languages } from "@codemirror/language-data";
 import type { Extension } from "@codemirror/state";
@@ -14,12 +12,16 @@ export function isCppPath(path: string): boolean {
   return CPP_EXTENSIONS.includes(extname(path));
 }
 
+export function isMarkdown(path: string): boolean {
+  return [".md", ".markdown", ".mdown"].includes(extname(path));
+}
+
 export type RunKind = "script" | "page" | "notebook";
 
 /** Cómo se ejecuta un archivo por sí solo; `null` si depende del proyecto, como en C/C++. */
 export function runKind(path: string): RunKind | null {
   switch (extname(path)) {
-    case ".py": case ".js": case ".mjs": case ".cjs": return "script";
+    case ".py": case ".js": case ".mjs": case ".cjs": case ".ts": case ".mts": case ".cts": return "script";
     case ".html": case ".htm": return "page";
     case ".ipynb": return "notebook";
     default: return null;
@@ -31,12 +33,17 @@ export function canDebug(path: string): boolean {
   return isCppPath(path) || runKind(path) === "script";
 }
 
-/** Resaltado para el archivo; los lenguajes que no son C/C++ se cargan la primera vez que se usan. */
+/** Resaltado para el archivo; cada lenguaje se carga la primera vez que se usa. */
 export async function languageExtension(path: string): Promise<Extension> {
-  if (isCppPath(path)) return cpp();
+  if (isCppPath(path)) return (await import("@codemirror/lang-cpp")).cpp();
   // Con su lenguaje base no se colorean los bloques de código ni las tablas.
-  if ([".md", ".markdown", ".mdown"].includes(extname(path))) return markdown({ base: markdownLanguage, codeLanguages: languages });
+  if (isMarkdown(path)) {
+    const { markdown, markdownLanguage } = await import("@codemirror/lang-markdown");
+    return markdown({ base: markdownLanguage, codeLanguages: languages });
+  }
   const name = basename(path);
+  // Las variantes de módulo de TypeScript no están en la lista de lenguajes.
+  if ([".mts", ".cts"].includes(extname(path))) return await LanguageDescription.matchLanguageName(languages, "TypeScript")!.load();
   const known = BY_NAME[name.toLowerCase()];
   const description = known
     ? LanguageDescription.matchLanguageName(languages, known)

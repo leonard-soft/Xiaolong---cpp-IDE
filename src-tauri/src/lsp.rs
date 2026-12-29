@@ -204,7 +204,7 @@ fn language_of(uri: &str) -> Option<&'static str> {
     Some(match extension.as_str() {
         "c" | "h" | "cpp" | "cc" | "cxx" | "hpp" | "hh" | "hxx" => "cpp",
         "py" | "pyi" => "python",
-        "js" | "mjs" | "cjs" | "jsx" | "ts" | "tsx" => "javascript",
+        "js" | "mjs" | "cjs" | "jsx" | "ts" | "mts" | "cts" | "tsx" => "javascript",
         "html" | "htm" => "html",
         "css" | "scss" | "less" => "css",
         _ => return None,

@@ -1,6 +1,8 @@
+use crate::history;
 use serde::Serialize;
 use std::fs;
 use std::path::Path;
+use tauri::AppHandle;
 
 #[derive(Serialize)]
 pub struct DirEntry {
@@ -15,10 +17,11 @@ pub fn fs_read_file(path: String) -> Result<String, String> {
 }
 
 #[tauri::command]
-pub fn fs_write_file(path: String, contents: String) -> Result<(), String> {
+pub fn fs_write_file(app: AppHandle, path: String, contents: String) -> Result<(), String> {
     if let Some(parent) = Path::new(&path).parent() {
         fs::create_dir_all(parent).map_err(|e| format!("No se pudo crear directorio: {}", e))?;
     }
+    history::keep_previous(&app, &path, &contents);
     fs::write(&path, contents).map_err(|e| format!("No se pudo guardar {}: {}", path, e))
 }
 
@@ -84,7 +87,7 @@ pub fn fs_create_file(parent: String, name: String, contents: String) -> Result<
 }
 
 #[tauri::command]
-pub fn fs_rename(from: String, to: String) -> Result<String, String> {
+pub fn fs_rename(app: AppHandle, from: String, to: String) -> Result<String, String> {
     let from_path = Path::new(&from);
     let to_path = Path::new(&to);
     if !from_path.exists() {
@@ -98,6 +101,7 @@ pub fn fs_rename(from: String, to: String) -> Result<String, String> {
         return Err("Ya existe un elemento con ese nombre".to_string());
     }
     fs::rename(from_path, to_path).map_err(|e| format!("No se pudo renombrar: {}", e))?;
+    history::renamed(&app, &from, &to);
     Ok(to_path.to_string_lossy().to_string())
 }
 

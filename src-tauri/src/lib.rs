@@ -1,13 +1,17 @@
 mod agents;
+mod conversations;
 mod debug;
 mod fs;
 mod git;
 mod github;
+mod history;
 mod lsp;
 mod notebook;
+mod ollama;
 mod preview;
 mod project;
 mod project_settings;
+mod release;
 mod search;
 mod task_runner;
 mod terminal;
@@ -18,6 +22,7 @@ use debug::DebugState;
 use github::GithubState;
 use lsp::LspState;
 use notebook::NotebookState;
+use ollama::OllamaState;
 use preview::PreviewState;
 use task_runner::TaskState;
 use tauri::Manager;
@@ -36,6 +41,7 @@ pub fn run() {
         .manage(NotebookState::default())
         .manage(PreviewState::default())
         .manage(AgentState::default())
+        .manage(OllamaState::default())
         .invoke_handler(tauri::generate_handler![
             fs::fs_read_file,
             fs::fs_write_file,
@@ -44,6 +50,9 @@ pub fn run() {
             fs::fs_create_file,
             fs::fs_rename,
             fs::fs_remove,
+            history::history_save,
+            history::history_list,
+            history::history_read,
             project::project_detect_config,
             project_settings::project_settings_load,
             project_settings::project_settings_save,
@@ -66,6 +75,8 @@ pub fn run() {
             task_runner::project_task_stop,
             git::git_status,
             git::git_diff,
+            git::git_base,
+            git::git_blame,
             git::git_stage,
             git::git_unstage,
             git::git_discard,
@@ -96,6 +107,14 @@ pub fn run() {
             agents::agent_send,
             agents::agent_stop,
             agents::agent_terminal,
+            conversations::conversation_list,
+            conversations::conversation_read,
+            conversations::conversation_save,
+            conversations::conversation_delete,
+            ollama::ollama_models,
+            ollama::ollama_complete,
+            ollama::ollama_cancel,
+            release::release_check,
             debug::debug_start,
             debug::debug_start_file,
             debug::debug_send,

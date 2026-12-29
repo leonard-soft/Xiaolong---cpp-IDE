@@ -1,6 +1,6 @@
 # 小龙
 
-IDE ligero para C, C++, Python, cuadernos de Jupyter, HTML, CSS y JavaScript, hecho con Tauri 2 (Rust) y TypeScript.
+IDE ligero para C, C++, Python, cuadernos de Jupyter, HTML, CSS, JavaScript y TypeScript, hecho con Tauri 2 (Rust) y TypeScript.
 
 ## Lenguajes
 
@@ -12,12 +12,13 @@ No se incluye ningún intérprete ni servidor: el IDE usa los que ya estén inst
 | Python | Python de `.venv` o `venv`, o el del sistema | Pyright |
 | Cuaderno (`.ipynb`) | todas las celdas; no necesita tener Jupyter | Pyright |
 | JavaScript | Node.js | TypeScript 7 |
+| TypeScript | Node.js 22.18 o posterior, que ignora los tipos sin comprobarlos | TypeScript 7 |
 | HTML | lo abre en el navegador con un servidor local | vscode-langservers-extracted |
 | CSS | | vscode-langservers-extracted |
 
 En los cuadernos, `Shift+Enter` ejecuta la celda y pasa a la siguiente y `Ctrl+Enter` solo la ejecuta. Admiten tablas de pandas, gráficos de matplotlib, `input()`, `!orden` y `%pip`. También funcionan los gráficos interactivos de plotly, bokeh y altair, que descargan su biblioteca de internet; se ejecutan aislados, sin acceso al IDE ni a los archivos.
 
-`F9` pone un breakpoint y `F6` depura: en C y C++ compila el proyecto y usa GDB 14 o posterior; en Python (3.10 o posterior) y JavaScript (Node.js 20 o posterior) depura el archivo abierto sin instalar nada. En los módulos ES (`.mjs`), un error no capturado termina el programa sin detenerlo en la línea. Los cuadernos y las páginas HTML no se depuran.
+`F9` pone un breakpoint y `F6` depura: en C y C++ compila el proyecto y usa GDB 14 o posterior; en Python (3.10 o posterior) y JavaScript (Node.js 20 o posterior; 22.18 para TypeScript) depura el archivo abierto sin instalar nada. En los módulos ES (`.mjs`), un error no capturado termina el programa sin detenerlo en la línea. Los cuadernos y las páginas HTML no se depuran.
 
 ## Agentes de IA
 
@@ -30,9 +31,15 @@ En los cuadernos, `Shift+Enter` ejecuta la celda y pasa a la siguiente y `Ctrl+E
 | Codex, Amp | solo si también está instalado `codex-acp` o `amp-acp` | sí |
 | Aider, Crush | | sí |
 
-El chat envía como contexto el archivo abierto o las líneas seleccionadas, muestra los cambios de cada archivo y pide permiso según el modo elegido. `/` sugiere los comandos del agente y `@` los archivos del proyecto. Las conversaciones no se guardan al cerrar el IDE.
+El chat envía como contexto el archivo abierto o las líneas seleccionadas, muestra los cambios de cada archivo y pide permiso según el modo elegido. `/` sugiere los comandos del agente y `@` los archivos del proyecto. Las conversaciones se guardan en la carpeta de datos del IDE y se retoman desde una conversación nueva, en "Conversaciones anteriores"; se conservan las 30 últimas de cada carpeta.
+
+**Arreglar con IA**, en la salida, en cada problema y en las acciones rápidas (`Ctrl+.`), envía el error al agente.
 
 Para añadir otro agente basta con una línea en `AGENTS`, en `src-tauri/src/agents.rs`.
+
+## Autocompletado con IA
+
+Sugiere en gris cómo seguir mientras escribes: `Tab` acepta y `Esc` descarta. Usa [Ollama](https://ollama.com) en el propio equipo, así que el código no sale de él. Viene desactivado: instala un modelo ligero (`ollama pull qwen2.5-coder:1.5b`) y elígelo en **Ajustes**.
 
 ## Recommended IDE Setup
 
@@ -61,7 +68,7 @@ Los ajustes se aplican en caliente mediante `Compartment` y se guardan en `local
 
 - Vista previa de Markdown (`Ctrl+Shift+V`) al lado del editor, con imágenes del proyecto, tablas y código coloreado.
 - 16 temas con vista previa en **Ajustes**; sus colores están en `src/themes.css` y la lista en `src/editor/themes.ts`.
-- Terminal integrada (`Ctrl+J`) con la shell del usuario, abierta en la carpeta del proyecto. Copiar y pegar: `Ctrl+Shift+C` / `Ctrl+Shift+V`.
+- Terminal integrada (`Ctrl+J`), con varias pestañas, con la shell del usuario y abierta en la carpeta del proyecto. Copiar y pegar: `Ctrl+Shift+C` / `Ctrl+Shift+V`.
 - Abrir archivo por nombre (`Ctrl+P`), buscar y reemplazar texto en todo el proyecto (`Ctrl+Shift+F`) y formatear (`Shift+Alt+F`; en C/C++, según `.clang-format`).
 - Ayuda de parámetros al escribir una llamada (`Ctrl+Shift+Espacio`), resaltado para CMake, JSON, YAML, Markdown, Python y otros lenguajes, y autoguardado opcional en **Ajustes**.
 - Al iniciar se recuperan la última carpeta y sus pestañas.
@@ -69,10 +76,14 @@ Los ajustes se aplican en caliente mediante `Compartment` y se guardan en `local
 - Vista dividida (`Ctrl+\`): dos archivos a la vez, o el mismo en dos sitios.
 - Panel Git (`Ctrl+Shift+G`): estado, diff, preparar, descartar, commit, ramas, traer y subir. Usa el `git` instalado y sus credenciales.
 - Conexión con GitHub desde el panel Git: con el navegador o con un token, para clonar, traer y subir sin configurar claves. La cuenta se guarda en el llavero del sistema.
+- Marcas en el margen de las líneas que cambiaron según Git (clic para ver lo anterior o deshacer), autor de la línea del cursor y botones para resolver conflictos en el propio editor.
+- Historial local: cada vez que se guarda o un agente cambia un archivo se conserva la versión anterior, hasta 50 por archivo durante 60 días. Se ven con "Versiones anteriores" en el árbol o en la paleta. No se guardan los `.env` ni las claves.
+- Atajos configurables en `F1`.
+- Aviso en la barra de estado cuando hay una versión nueva publicada; se puede desactivar en **Ajustes**.
 - Los archivos abiertos sin cambios pendientes se actualizan solos si cambian en disco.
 - Runner de tareas `configure` / `build` / `run` / `test` con comandos configurables en `.cpp-ide.json` o `.cpp-ide.toml` (vacío = generar desde compilador/flags/targets).
 - Entrada estándar para los programas lanzados con `run` (`Enter` envía la línea, `Ctrl+D` cierra la entrada) y botón **Detener** para terminar la tarea en curso.
-- Panel de salida en tiempo real con estado, contador de problemas y lista clicable de errores/avisos de GCC, Clang, Python y Node.js.
+- Panel de salida en tiempo real con estado, contador de problemas y lista clicable de errores/avisos de GCC, Clang, Python, Node.js y TypeScript.
 - Perfiles **Debug** / **Release**: cada uno define tipo de build, flags adicionales y rutas opcionales de build/binario; el perfil activo se aplica a tareas, build/run/clean y generación de `CMakeLists.txt`.
 - Tarea por defecto configurable (botón `▶` en el panel de salida o `F5`). Los comandos personalizados pueden usar marcadores como `${PROFILE}`, `${BUILD_TYPE}`, `${BUILD_DIR}`, `${BINARY_DIR}`, `${FLAGS}`, `${COMPILER}` y `${STANDARD}`.
 

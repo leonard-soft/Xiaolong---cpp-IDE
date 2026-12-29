@@ -20,13 +20,18 @@ const PYTHON_FRAME = /^\s+File "([^"]+)", line (\d+)/;
 const PYTHON_ERROR = /^[A-Za-z_][\w.]*(?::\s.*)?$/;
 const PYTHON_LIBRARY = /^<|[\\/](?:site-packages|lib(?:64)?[\\/]python[\d.]*|Lib)[\\/]/;
 /** Node: `ruta.js:línea` antes del código, `TypeError: mensaje` y las llamadas `at f (ruta:línea:columna)`. */
-const NODE_PLACE = /^((?:file:\/\/)?(?:\/|[A-Za-z]:[\\/]).*\.[cm]?js):(\d+)$/;
+const NODE_PLACE = /^((?:file:\/\/)?(?:\/|[A-Za-z]:[\\/]).*\.[cm]?[jt]s):(\d+)$/;
 const NODE_ERROR = /^(?:Uncaught )?([A-Z]\w*Error(?: \[\w+\])?: .*)$/;
 const NODE_CALL = /^\s+at .*?((?:file:\/\/)?(?:\/|[A-Za-z]:[\\/])[^()]*):(\d+):(\d+)\)?$/;
+
+/** Compilador de TypeScript: `ruta.ts(línea,columna): error TS2322: mensaje`, o con dos puntos y guion en colores. */
+const TSC = /^(.+\.[cm]?tsx?)(?:\((\d+),(\d+)\):|:(\d+):(\d+) -) (error|warning) (TS\d+: .*)$/;
 
 type Place = { path: string; line: number };
 
 function parseCompiler(raw: string): Problem | null {
+  const tsc = TSC.exec(raw);
+  if (tsc) return { severity: tsc[6] as ProblemSeverity, path: tsc[1]!, line: Number(tsc[2] ?? tsc[4]), column: Number(tsc[3] ?? tsc[5]), message: tsc[7]!, raw };
   const match = GCC_CLANG.exec(raw);
   if (!match) return null;
   const kind = match[4]!;

@@ -49,13 +49,16 @@ export type AgentEvent =
   | { type: "request-closed"; id: string }
   | { type: "options"; options: AgentOption[] }
   | { type: "commands"; commands: AgentCommand[] }
+  /** Identificador con el que el agente puede retomar la conversación. */
+  | { type: "session"; id: string }
   | { type: "exit"; detail: string };
 
 /** El agente necesita que el usuario inicie sesión. */
 export class AgentAuthError extends Error {}
 
 export interface AgentConnection {
-  start(): Promise<void>;
+  /** Arranca el agente; con `resume`, devuelve si pudo retomar esa sesión o empezó otra. */
+  start(resume?: string): Promise<boolean>;
   /** Envía un mensaje y espera a que el agente termine de responder. */
   prompt(text: string): Promise<void>;
   cancel(): void;
@@ -76,23 +79,31 @@ const AUTH_PATTERN = /auth(entication)?[ _]?required|not logged in|\/login|log ?
 abstract class ProcessConnection implements AgentConnection {
   private process: Promise<number> | null = null;
   private closed = false;
+  /** Hasta que termina de arrancar, un cierre es un fallo de `start` y no el fin de la sesión. */
+  private live = false;
   protected pending = new Map<string, Pending>();
   private nextRequest = 0;
 
   constructor(protected agent: AgentInfo, protected root: string, protected emit: (event: AgentEvent) => void) {}
 
-  abstract start(): Promise<void>;
+  protected abstract connect(resume?: string): Promise<boolean>;
   abstract prompt(text: string): Promise<void>;
   abstract cancel(): void;
   abstract setOption(id: string, value: string): Promise<void>;
   protected abstract receive(message: Json): void;
+
+  async start(resume?: string): Promise<boolean> {
+    const resumed = await this.connect(resume);
+    this.live = true;
+    return resumed;
+  }
 
   close(): void {
     this.closed = true;
     void this.process?.then((id) => invoke("agent_stop", { id })).catch(() => { /* nunca llegó a arrancar */ });
   }
 
-  protected async open(): Promise<void> {
+  protected async open(resume?: string): Promise<void> {
     const onMessage = new Channel<Json>();
     onMessage.onmessage = (event) => {
       if (event.type === "message") { this.receive(event.message as Json); return; }
@@ -100,9 +111,9 @@ abstract class ProcessConnection implements AgentConnection {
       const error = AUTH_PATTERN.test(detail) ? new AgentAuthError(detail) : new Error(detail || `${this.agent.name} se cerró`);
       for (const { reject } of this.pending.values()) reject(error);
       this.pending.clear();
-      if (!this.closed) this.emit({ type: "exit", detail });
+      if (this.live && !this.closed) this.emit({ type: "exit", detail });
     };
-    this.process = invoke<number>("agent_start", { agentId: this.agent.id, root: this.root, onMessage });
+    this.process = invoke<number>("agent_start", { agentId: this.agent.id, root: this.root, resume, onMessage });
     await this.process;
   }
 
@@ -183,14 +194,29 @@ class AcpConnection extends ProcessConnection {
     return this.request((id) => ({ jsonrpc: "2.0", id: Number(id), method, params }));
   }
 
-  async start(): Promise<void> {
+  protected async connect(resume?: string): Promise<boolean> {
     await this.open();
     const info = await this.call("initialize", {
       protocolVersion: 1,
       clientInfo: { name: "xiaolong", title: "Xiaolong", version: "0.1.0" },
       clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
     });
-    const open = () => this.call("session/new", { cwd: this.root, mcpServers: [] });
+    const { loadSession, sessionCapabilities } = (info?.agentCapabilities ?? {}) as Json;
+    const method = sessionCapabilities?.resume ? "session/resume" : loadSession ? "session/load" : null;
+    let resumed = false;
+    const open = async (): Promise<Json> => {
+      if (resume && method) {
+        try {
+          const session = await this.call(method, { sessionId: resume, cwd: this.root, mcpServers: [] });
+          resumed = true;
+          return { ...session, sessionId: resume };
+        } catch (err) {
+          // El agente ya no la conserva: se empieza otra.
+          if (err instanceof AgentAuthError) throw err;
+        }
+      }
+      return await this.call("session/new", { cwd: this.root, mcpServers: [] });
+    };
     let session: Json;
     try {
       session = await open();
@@ -202,8 +228,10 @@ class AcpConnection extends ProcessConnection {
       session = await open();
     }
     this.session = String(session.sessionId);
+    this.emit({ type: "session", id: this.session });
     this.legacyOptions = !Array.isArray(session.configOptions);
     this.setOptions(acpOptions(session));
+    return resumed;
   }
 
   async prompt(text: string): Promise<void> {
@@ -355,9 +383,18 @@ class ClaudeConnection extends ProcessConnection {
     return this.request((id) => ({ type: "control_request", request_id: id, request }));
   }
 
-  async start(): Promise<void> {
-    await this.open();
-    const info = await this.control({ subtype: "initialize" });
+  protected async connect(resume?: string): Promise<boolean> {
+    const open = async (session?: string) => { await this.open(session); return await this.control({ subtype: "initialize" }); };
+    let resumed = resume !== undefined;
+    let info: Json;
+    try {
+      info = await open(resume);
+    } catch (err) {
+      // Claude Code se cierra si ya no conserva la sesión.
+      if (!resume || err instanceof AgentAuthError) throw err;
+      resumed = false;
+      info = await open();
+    }
     this.emit({ type: "commands", commands: (info?.commands ?? []).map((command: Json) => ({ name: String(command.name), description: String(command.description ?? "") })) });
     const mode = info?.current_permission_mode === "manual" ? "default" : String(info?.current_permission_mode ?? "default");
     this.options = [
@@ -368,6 +405,7 @@ class ClaudeConnection extends ProcessConnection {
       choices: info.models.map((model: Json) => ({ value: String(model.value), name: model.value === "default" ? "Modelo predeterminado" : String(model.displayName) })),
     });
     this.emit({ type: "options", options: this.options });
+    return resumed;
   }
 
   prompt(text: string): Promise<void> {
@@ -410,6 +448,7 @@ class ClaudeConnection extends ProcessConnection {
       case "assistant": if (!message.parent_tool_use_id) this.onAssistant(message.message); break;
       case "user": if (!message.parent_tool_use_id) this.onToolResults(message.message); break;
       case "system":
+        if (message.subtype === "init" && message.session_id) this.emit({ type: "session", id: String(message.session_id) });
         if (message.subtype === "status" && message.permissionMode) this.setValue("mode", message.permissionMode === "manual" ? "default" : String(message.permissionMode));
         break;
       case "result": this.onResult(message); break;

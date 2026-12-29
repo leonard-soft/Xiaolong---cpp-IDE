@@ -12,12 +12,14 @@ export class TerminalPanel {
   private loading: Promise<Terminal> | null = null;
   private session: Promise<number> | null = null;
 
+  private observer = new ResizeObserver(() => this.fit());
+
   constructor(
     private panel: HTMLElement,
     private host: HTMLElement,
     private endMessage = "",
   ) {
-    new ResizeObserver(() => this.fit()).observe(host);
+    this.observer.observe(host);
   }
 
   isVisible(): boolean {
@@ -26,6 +28,14 @@ export class TerminalPanel {
 
   hide(): void {
     this.panel.classList.add("hidden");
+  }
+
+  /** Cierra la sesión y libera el emulador. */
+  dispose(): void {
+    this.observer.disconnect();
+    this.send("terminal_close", {});
+    this.session = null;
+    void this.loading?.then((term) => term.dispose());
   }
 
   hasSession(): boolean {

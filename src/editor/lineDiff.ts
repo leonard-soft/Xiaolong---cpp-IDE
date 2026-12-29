@@ -4,8 +4,7 @@ export type DiffLine = { kind: "add" | "del" | "same" | "gap"; text: string };
 const MAX_CELLS = 400_000;
 const CONTEXT = 2;
 
-/** Diferencias por líneas, con un poco de contexto alrededor de cada cambio. */
-export function lineDiff(before: string, after: string): DiffLine[] {
+function compareLines(before: string, after: string): DiffLine[] {
   const a = before ? before.replace(/\n$/, "").split("\n") : [];
   const b = after ? after.replace(/\n$/, "").split("\n") : [];
   let start = 0;
@@ -36,7 +35,27 @@ export function lineDiff(before: string, after: string): DiffLine[] {
     }
   }
   lines.push(...a.slice(a.length - end).map((text): DiffLine => ({ kind: "same", text })));
+  return lines;
+}
 
+/** Tramo distinto: `added` líneas de `after` desde `line` (la primera es 1) sustituyen a `removed`. */
+export type LineChange = { line: number; added: number; removed: string[] };
+
+export function lineChanges(before: string, after: string): LineChange[] {
+  const changes: LineChange[] = [];
+  let line = 1;
+  let open: LineChange | null = null;
+  for (const { kind, text } of compareLines(before, after)) {
+    if (kind === "same") { open = null; line++; continue; }
+    if (!open) { open = { line, added: 0, removed: [] }; changes.push(open); }
+    if (kind === "del") open.removed.push(text); else { open.added++; line++; }
+  }
+  return changes;
+}
+
+/** Diferencias por líneas, con un poco de contexto alrededor de cada cambio. */
+export function lineDiff(before: string, after: string): DiffLine[] {
+  const lines = compareLines(before, after);
   const near = lines.map(() => false);
   lines.forEach((line, index) => {
     if (line.kind === "same") return;

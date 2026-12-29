@@ -1,5 +1,5 @@
 use crate::project_settings::{default_task_command, effective_settings, project_settings_load, BuildResult, ProjectSettings};
-use crate::tools::{find_program, find_python, hide_console};
+use crate::tools::{find_node, find_python, hide_console};
 use serde::Serialize;
 use std::fs;
 use std::io::{Read, Write};
@@ -218,7 +218,7 @@ pub async fn project_file_run(app: AppHandle, root: Option<String>, path: String
         let extension = file.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
         let (program, args): (_, &[&str]) = match extension.as_str() {
             "py" => (find_python(root, file)?, &["-u"]),
-            "js" | "mjs" | "cjs" => (find_program(&["node"]).ok_or("No se encontró Node.js. Instálalo para ejecutar JavaScript")?, &[]),
+            "js" | "mjs" | "cjs" | "ts" | "mts" | "cts" => (find_node(file)?, &[]),
             _ => return Err(format!("No se puede ejecutar un archivo .{extension}")),
         };
         let mut cmd = Command::new(&program);

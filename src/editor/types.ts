@@ -23,6 +23,10 @@ export type EditorSettings = {
   minimap: boolean;
   inlayHints: boolean;
   autoSave: boolean;
+  gitBlame: boolean;
+  checkUpdates: boolean;
+  /** Modelo de Ollama que completa al escribir; vacío, desactivado. */
+  aiModel: string;
   uiTheme: UiTheme;
   uiAccent: UiAccent;
   uiDensity: UiDensity;
