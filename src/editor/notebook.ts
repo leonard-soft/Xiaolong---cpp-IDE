@@ -266,7 +266,7 @@ export class NotebookView {
       count: typeof raw.execution_count === "number" ? raw.execution_count : null,
       json: null, view: null,
       el: div(`notebook-cell is-${kind}`), prompt: div("notebook-prompt"), editor: div("notebook-editor"),
-      rendered: div("notebook-markdown"), results: div("notebook-results"),
+      rendered: div("markdown notebook-markdown"), results: div("notebook-results"),
     };
     const actions = div("notebook-actions");
     if (kind === "code") actions.append(button("play", "Ejecutar celda (Ctrl+Enter)", () => this.runCell(cell)));
@@ -348,11 +348,11 @@ export class NotebookView {
     cell.editor.classList.add("hidden");
     cell.rendered.classList.remove("hidden");
     if (cell.source.trim()) {
-      cell.rendered.replaceChildren(renderMarkdown(cell.source, (name) => {
+      cell.rendered.replaceChildren(renderMarkdown(cell.source, { attachment: (name) => {
         const files = (cell.raw.attachments as Json | undefined)?.[name] as Json | undefined;
         const found = files && Object.entries(files)[0];
         return found ? `data:${found[0]};base64,${text(found[1])}` : null;
-      }));
+      } }));
     } else {
       const hint = document.createElement("p");
       hint.className = "notebook-hint";
@@ -483,7 +483,7 @@ export class NotebookView {
       return img;
     }
     if ("text/markdown" in data) {
-      const el = div("notebook-markdown");
+      const el = div("markdown notebook-markdown");
       el.append(renderMarkdown(text(data["text/markdown"])));
       return el;
     }

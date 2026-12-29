@@ -1,11 +1,12 @@
 import type { EditorView } from "@codemirror/view";
+import type { UiTheme } from "./themes";
 
 export type FindMatch = { start: number; end: number };
 export type IndentStyle = "spaces" | "tabs";
 export type LineNumbersMode = "on" | "relative" | "off";
 
-export type UiTheme = "ruby-dark" | "onyx-dark" | "jade-dark" | "jetbrains-light" | "diamond-light";
-export type UiAccent = "ruby" | "emerald" | "sapphire" | "amber" | "violet";
+/** `theme` deja el acento propio de cada tema. */
+export type UiAccent = "theme" | "ruby" | "emerald" | "sapphire" | "amber" | "violet";
 export type UiDensity = "comfortable" | "compact";
 
 export type EditorSettings = {

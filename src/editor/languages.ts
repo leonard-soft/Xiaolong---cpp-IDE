@@ -1,5 +1,6 @@
 import { completeFromList, type Completion, type CompletionContext, type CompletionResult, type CompletionSource } from "@codemirror/autocomplete";
 import { cpp } from "@codemirror/lang-cpp";
+import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { LanguageDescription } from "@codemirror/language";
 import { languages } from "@codemirror/language-data";
 import type { Extension } from "@codemirror/state";
@@ -33,6 +34,8 @@ export function canDebug(path: string): boolean {
 /** Resaltado para el archivo; los lenguajes que no son C/C++ se cargan la primera vez que se usan. */
 export async function languageExtension(path: string): Promise<Extension> {
   if (isCppPath(path)) return cpp();
+  // Con su lenguaje base no se colorean los bloques de código ni las tablas.
+  if ([".md", ".markdown", ".mdown"].includes(extname(path))) return markdown({ base: markdownLanguage, codeLanguages: languages });
   const name = basename(path);
   const known = BY_NAME[name.toLowerCase()];
   const description = known

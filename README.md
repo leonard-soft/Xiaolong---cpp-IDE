@@ -19,6 +19,21 @@ En los cuadernos, `Shift+Enter` ejecuta la celda y pasa a la siguiente y `Ctrl+E
 
 `F9` pone un breakpoint y `F6` depura: en C y C++ compila el proyecto y usa GDB 14 o posterior; en Python (3.10 o posterior) y JavaScript (Node.js 20 o posterior) depura el archivo abierto sin instalar nada. En los módulos ES (`.mjs`), un error no capturado termina el programa sin detenerlo en la línea. Los cuadernos y las páginas HTML no se depuran.
 
+## Agentes de IA
+
+`Ctrl+Shift+A` abre un panel con los agentes que ya estén instalados en el equipo. Cada uno usa su propia cuenta y trabaja sobre la carpeta abierta; el IDE no guarda claves.
+
+| Agente | Chat en el IDE | Terminal |
+| --- | --- | --- |
+| Claude Code | sí, con su formato `stream-json` | sí |
+| OpenCode, Kimi Code, Gemini CLI, Cursor, GitHub Copilot, Qwen Code, Goose | sí, con [ACP](https://agentclientprotocol.com) | sí |
+| Codex, Amp | solo si también está instalado `codex-acp` o `amp-acp` | sí |
+| Aider, Crush | | sí |
+
+El chat envía como contexto el archivo abierto o las líneas seleccionadas, muestra los cambios de cada archivo y pide permiso según el modo elegido. `/` sugiere los comandos del agente y `@` los archivos del proyecto. Las conversaciones no se guardan al cerrar el IDE.
+
+Para añadir otro agente basta con una línea en `AGENTS`, en `src-tauri/src/agents.rs`.
+
 ## Recommended IDE Setup
 
 - [VS Code](https://code.visualstudio.com/) + [Tauri](https://marketplace.visualstudio.com/items?itemName=tauri-apps.tauri-vscode) + [rust-analyzer](https://marketplace.visualstudio.com/items?itemName=rust-lang.rust-analyzer)
@@ -44,6 +59,8 @@ Los ajustes se aplican en caliente mediante `Compartment` y se guardan en `local
 
 ## Project features
 
+- Vista previa de Markdown (`Ctrl+Shift+V`) al lado del editor, con imágenes del proyecto, tablas y código coloreado.
+- 16 temas con vista previa en **Ajustes**; sus colores están en `src/themes.css` y la lista en `src/editor/themes.ts`.
 - Terminal integrada (`Ctrl+J`) con la shell del usuario, abierta en la carpeta del proyecto. Copiar y pegar: `Ctrl+Shift+C` / `Ctrl+Shift+V`.
 - Abrir archivo por nombre (`Ctrl+P`), buscar y reemplazar texto en todo el proyecto (`Ctrl+Shift+F`) y formatear (`Shift+Alt+F`; en C/C++, según `.clang-format`).
 - Ayuda de parámetros al escribir una llamada (`Ctrl+Shift+Espacio`), resaltado para CMake, JSON, YAML, Markdown, Python y otros lenguajes, y autoguardado opcional en **Ajustes**.

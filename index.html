@@ -26,6 +26,7 @@
           <button id="btn-find" class="icon-btn" title="Buscar (Ctrl+F)" data-icon="search"></button>
           <button id="btn-toggle-build" class="icon-btn" title="Mostrar/Ocultar salida de build" data-icon="hammer"></button>
           <button id="btn-toggle-terminal" class="icon-btn" title="Mostrar/Ocultar terminal (Ctrl+J)" data-icon="terminal"></button>
+          <button id="btn-toggle-agent" class="icon-btn" title="Mostrar/Ocultar agentes de IA (Ctrl+Shift+A)" aria-pressed="false" data-icon="message-square"></button>
           <button id="btn-commands" class="icon-btn" title="Ver comandos y atajos (F1)" data-icon="keyboard"></button>
           <button id="btn-settings" class="icon-btn" title="Ajustes del editor" data-icon="settings"></button>
           <button id="btn-debug" class="btn" title="Compilar y depurar (F6)" data-icon="bug">Depurar</button>
@@ -139,6 +140,7 @@
           <div class="tabbar">
             <div id="tabs" class="tabs"></div>
             <div class="tabbar-spacer"></div>
+            <button id="btn-markdown-preview" class="tabbar-action hidden" type="button" title="Vista previa de Markdown (Ctrl+Shift+V)" aria-pressed="false" data-icon="eye">Vista previa</button>
             <div class="editor-meta" id="editor-meta">UTF-8</div>
           </div>
 
@@ -181,6 +183,7 @@
           <div class="editor-shell">
             <div class="editor-main">
               <div id="editor-panes" class="editor-panes"></div>
+              <section id="markdown-preview" class="markdown-preview hidden" aria-label="Vista previa de Markdown" tabindex="0"></section>
               <section id="start-screen" class="start-screen" aria-labelledby="start-title">
                 <div class="start-content">
                   <span class="seal seal-large" aria-hidden="true">龙</span>
@@ -196,6 +199,7 @@
                     <div><dt>Buscar un comando</dt><dd><kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>P</kbd></dd></div>
                     <div><dt>Ejecutar</dt><dd><kbd>F5</kbd></dd></div>
                     <div><dt>Terminal</dt><dd><kbd>Ctrl</kbd> <kbd>J</kbd></dd></div>
+                    <div><dt>Agentes de IA</dt><dd><kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>A</kbd></dd></div>
                   </dl>
                 </div>
               </section>
@@ -297,6 +301,36 @@
             <div id="terminal-host" class="terminal-host"></div>
           </section>
         </main>
+
+        <aside id="agent-panel" class="agent-panel hidden" aria-label="Agentes de IA">
+          <div id="agent-divider" class="agent-divider" role="separator" aria-orientation="vertical" aria-label="Ancho del panel de agentes" title="Arrastra para cambiar el ancho; doble clic para restaurarlo" tabindex="0"></div>
+          <div class="agent-header">
+            <select id="agent-select" class="agent-select" aria-label="Agente"></select>
+            <div class="panel-actions">
+              <button id="btn-agent-new" class="icon-btn hidden" type="button" title="Nueva conversación" data-icon="square-pen"></button>
+              <button id="btn-agent-terminal" class="icon-btn hidden" type="button" title="Abrir en la terminal" aria-pressed="false" data-icon="terminal"></button>
+              <button id="btn-agent-close" class="icon-btn" type="button" title="Ocultar agentes" data-icon="x"></button>
+            </div>
+          </div>
+          <div id="agent-home" class="agent-home"></div>
+          <div id="agent-chat" class="agent-chat hidden">
+            <div id="agent-scroller" class="agent-scroller" tabindex="0" aria-label="Conversación"></div>
+            <form id="agent-form" class="agent-form">
+              <div id="agent-menu" class="agent-menu hidden" role="listbox" aria-label="Sugerencias"></div>
+              <p id="agent-note" class="agent-note" role="status"></p>
+              <div class="agent-composer">
+                <button id="agent-context" class="agent-context hidden" type="button" aria-pressed="true" data-icon="file"><span></span></button>
+                <textarea id="agent-input" class="agent-input" rows="2" aria-label="Mensaje para el agente" aria-controls="agent-menu" aria-expanded="false" role="combobox" aria-autocomplete="list" spellcheck="false"></textarea>
+                <div class="agent-composer-row">
+                  <div id="agent-options" class="agent-options"></div>
+                  <button id="btn-agent-send" class="btn btn-small btn-primary agent-send" type="submit" title="Enviar (Enter)" data-icon="arrow-up"></button>
+                  <button id="btn-agent-stop" class="btn btn-small agent-send hidden" type="button" title="Detener (Esc)" data-icon="square"></button>
+                </div>
+              </div>
+            </form>
+          </div>
+          <div id="agent-terminals" class="agent-terminals hidden"></div>
+        </aside>
       </div>
 
       <footer class="statusbar">
@@ -317,6 +351,30 @@
             <button id="btn-settings-close" class="icon-btn" title="Cerrar (Esc)" data-icon="x"></button>
           </div>
           <div class="settings-body">
+            <fieldset class="theme-field">
+              <legend>Tema</legend>
+              <div id="setting-ui-theme" class="theme-grid"></div>
+            </fieldset>
+            <div class="settings-field">
+              <label for="setting-ui-accent">Acento</label>
+              <select id="setting-ui-accent" class="settings-select">
+                <option value="theme">El del tema</option>
+                <option value="ruby">Ruby</option>
+                <option value="emerald">Esmeralda</option>
+                <option value="sapphire">Zafiro</option>
+                <option value="amber">Ámbar</option>
+                <option value="violet">Violeta</option>
+              </select>
+              <span class="settings-help">Color de énfasis para botones, selección y foco.</span>
+            </div>
+            <div class="settings-field">
+              <label for="setting-ui-density">Densidad</label>
+              <select id="setting-ui-density" class="settings-select">
+                <option value="comfortable">Cómoda</option>
+                <option value="compact">Compacta</option>
+              </select>
+              <span class="settings-help">Ajusta espaciado de paneles y controles.</span>
+            </div>
             <div class="settings-field">
               <label for="setting-tab-size">Tamaño de tabulación</label>
               <select id="setting-tab-size" class="settings-select">
@@ -333,36 +391,6 @@
                 <option value="tabs">Tabulaciones</option>
               </select>
               <span class="settings-help">Carácter insertado por Tab y por la auto-indentación.</span>
-            </div>
-            <div class="settings-field">
-              <label for="setting-ui-theme">Tema</label>
-              <select id="setting-ui-theme" class="settings-select">
-                <option value="ruby-dark">Ruby Dark</option>
-                <option value="onyx-dark">Onyx Dark</option>
-                <option value="jade-dark">Jade Dark</option>
-                <option value="jetbrains-light">JetBrains Light</option>
-                <option value="diamond-light">Diamond Light</option>
-              </select>
-              <span class="settings-help">Cambia colores de la UI y del editor al instante.</span>
-            </div>
-            <div class="settings-field">
-              <label for="setting-ui-accent">Acento</label>
-              <select id="setting-ui-accent" class="settings-select">
-                <option value="ruby">Ruby</option>
-                <option value="emerald">Esmeralda</option>
-                <option value="sapphire">Zafiro</option>
-                <option value="amber">Ámbar</option>
-                <option value="violet">Violeta</option>
-              </select>
-              <span class="settings-help">Color de énfasis para botones, selección y foco.</span>
-            </div>
-            <div class="settings-field">
-              <label for="setting-ui-density">Densidad</label>
-              <select id="setting-ui-density" class="settings-select">
-                <option value="comfortable">Cómoda</option>
-                <option value="compact">Compacta</option>
-              </select>
-              <span class="settings-help">Ajusta espaciado de paneles y controles.</span>
             </div>
             <label class="settings-check">
               <input id="setting-auto-indent" type="checkbox" checked />

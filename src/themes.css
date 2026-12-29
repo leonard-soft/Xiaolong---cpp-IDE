@@ -1,0 +1,207 @@
+/* Cada tema redefine las variables en cualquier elemento con [data-theme]: el body y las muestras de Ajustes.
+   Su identificador termina en -dark o -light y elige la base de la que parte. */
+:root,
+[data-theme$="-dark"] {
+  /* Superficies y texto */
+  --bg: #0f0f10;
+  --bg-panel: #141415;
+  --bg-editor: #141415;
+  --bg-elev: #19191b;
+  --bg-elev-2: #232325;
+  --border: #323235;
+  --border-soft: #262629;
+  --text: #ededed;
+  --text-muted: #a1a1a6;
+  --text-dim: #8e8e94;
+  --hover: rgba(255, 255, 255, 0.06);
+  --active-line: rgba(255, 255, 255, 0.04);
+  --match: rgba(255, 255, 255, 0.12);
+  --match-line: rgba(255, 255, 255, 0.36);
+  --scrim: rgba(0, 0, 0, 0.5);
+  --shadow: 0 16px 40px rgba(0, 0, 0, 0.4);
+
+  /* Color con significado: estados y tipos de símbolo */
+  --danger: #f2686c;
+  --warning: #e0a84e;
+  --ok: #4cc38a;
+  --info: #7cacf8;
+  --kind-type: #b8a1e3;
+  --breakpoint: #e0355f;
+
+  /* Código */
+  --syn-keyword: #c678dd;
+  --syn-string: #98c379;
+  --syn-number: #d19a66;
+  --syn-function: #61afef;
+  --syn-type: #e5c07b;
+  --syn-property: #e06c75;
+  --syn-operator: #56b6c2;
+  --syn-comment: #7d8799;
+
+  /* Acento propio del tema; [data-accent] lo sustituye */
+  --accent: #d7265b;
+  --accent-bright: #ff4f86;
+  --accent-deep: #8f1638;
+  --accent-fill: #d7265b;
+  --on-accent: #ffffff;
+
+  color-scheme: dark;
+}
+[data-theme$="-light"] {
+  --hover: rgba(20, 35, 50, 0.06);
+  --active-line: rgba(20, 35, 50, 0.04);
+  --match: rgba(20, 35, 50, 0.1);
+  --match-line: rgba(20, 35, 50, 0.4);
+  --scrim: rgba(20, 30, 40, 0.32);
+  --shadow: 0 12px 32px rgba(20, 35, 50, 0.16);
+
+  --danger: #c0282e;
+  --warning: #8a5a00;
+  --ok: #1a7343;
+  --info: #2b5fb8;
+  --kind-type: #6a4bb0;
+  --breakpoint: #d7265b;
+
+  --syn-keyword: #0033b3;
+  --syn-string: #067d17;
+  --syn-number: #1750eb;
+  --syn-function: #00627a;
+  --syn-type: #7a3e9d;
+  --syn-property: #871094;
+  --syn-operator: #3f4b56;
+  --syn-comment: #66707c;
+
+  --accent: #2b7fff;
+  --accent-bright: #2069d6;
+  --accent-deep: #1f5fbf;
+  --accent-fill: #2069d6;
+  --on-accent: #ffffff;
+
+  color-scheme: light;
+}
+
+[data-theme="onyx-dark"] {
+  --bg: #111418; --bg-panel: #161a20; --bg-editor: #12161b; --bg-elev: #181c22; --bg-elev-2: #1e242c;
+  --border: #343b46; --border-soft: #2a3039; --text: #e8edf2; --text-muted: #b3bcc8; --text-dim: #8d97a4;
+  --accent: #2b7fff; --accent-bright: #5aa0ff; --accent-deep: #1f5fbf; --accent-fill: #2069d6;
+}
+[data-theme="jade-dark"] {
+  --bg: #0d1413; --bg-panel: #111d1a; --bg-editor: #0f1917; --bg-elev: #13201d; --bg-elev-2: #182926;
+  --border: #26423a; --border-soft: #1d332d; --text: #e7f3ef; --text-muted: #b2cbc3; --text-dim: #86a39a;
+  --accent: #2f9e72; --accent-bright: #47c18f; --accent-deep: #1f6a4d; --accent-fill: #237d59;
+}
+/* Kanagawa, de rebelot */
+[data-theme="kanagawa-dark"] {
+  --bg: #16161d; --bg-panel: #1a1a22; --bg-editor: #1f1f28; --bg-elev: #24242f; --bg-elev-2: #2c2c39;
+  --border: #43435a; --border-soft: #2d2d3a; --text: #dcd7ba; --text-muted: #bcb79d; --text-dim: #979485;
+  --danger: #ff6b70; --warning: #ff9e3b; --ok: #98bb6c; --info: #7fb4ca; --kind-type: #a792c9;
+  --syn-keyword: #a792c9; --syn-string: #98bb6c; --syn-number: #d27e99; --syn-function: #7e9cd8;
+  --syn-type: #7aa89f; --syn-property: #e6c384; --syn-operator: #c0a36e; --syn-comment: #8c8a80;
+  --accent: #e46876; --accent-bright: #e97a86; --accent-deep: #c34043; --accent-fill: #b93a3e;
+}
+/* Tokyo Night, de enkia */
+[data-theme="tokyo-dark"] {
+  --bg: #13141c; --bg-panel: #16161e; --bg-editor: #1a1b26; --bg-elev: #1f2130; --bg-elev-2: #272b3e;
+  --border: #3b4261; --border-soft: #272b3d; --text: #c0caf5; --text-muted: #a9b1d6; --text-dim: #8a93b8;
+  --danger: #f7768e; --warning: #e0af68; --ok: #9ece6a; --info: #7aa2f7; --kind-type: #bb9af7;
+  --syn-keyword: #bb9af7; --syn-string: #9ece6a; --syn-number: #ff9e64; --syn-function: #7aa2f7;
+  --syn-type: #2ac3de; --syn-property: #73daca; --syn-operator: #89ddff; --syn-comment: #7c85ad;
+  --accent: #7aa2f7; --accent-bright: #7aa2f7; --accent-deep: #3d59a1; --accent-fill: #7aa2f7; --on-accent: #13141c;
+}
+/* Catppuccin Mocha y Latte */
+[data-theme="mocha-dark"] {
+  --bg: #11111b; --bg-panel: #181825; --bg-editor: #1e1e2e; --bg-elev: #242436; --bg-elev-2: #313244;
+  --border: #45475a; --border-soft: #2c2d3f; --text: #cdd6f4; --text-muted: #bac2de; --text-dim: #9ca2bb;
+  --danger: #f38ba8; --warning: #f9e2af; --ok: #a6e3a1; --info: #89b4fa; --kind-type: #cba6f7;
+  --syn-keyword: #cba6f7; --syn-string: #a6e3a1; --syn-number: #fab387; --syn-function: #89b4fa;
+  --syn-type: #f9e2af; --syn-property: #b4befe; --syn-operator: #89dceb; --syn-comment: #9399b2;
+  --accent: #cba6f7; --accent-bright: #cba6f7; --accent-deep: #8839ef; --accent-fill: #cba6f7; --on-accent: #181825;
+}
+[data-theme="latte-light"] {
+  --bg: #dce0e8; --bg-panel: #e6e9ef; --bg-editor: #eff1f5; --bg-elev: #f6f7fa; --bg-elev-2: #dfe2ea;
+  --border: #bcc0cc; --border-soft: #ccd0da; --text: #4c4f69; --text-muted: #54576f; --text-dim: #5b5e75;
+  --danger: #c10e34; --warning: #8a5200; --ok: #2a701c; --info: #1b57d0; --kind-type: #7a30db;
+  --syn-keyword: #8839ef; --syn-string: #2e771f; --syn-number: #b24300; --syn-function: #1b5ee6;
+  --syn-type: #935700; --syn-property: #4a59c4; --syn-operator: #046a90; --syn-comment: #666980;
+  --accent: #8839ef; --accent-bright: #8839ef; --accent-deep: #7a30db; --accent-fill: #8839ef;
+}
+/* Gruvbox, de morhetz */
+[data-theme="gruvbox-dark"] {
+  --bg: #1b1d1e; --bg-panel: #212121; --bg-editor: #282828; --bg-elev: #2e2c2b; --bg-elev-2: #35322f;
+  --border: #504945; --border-soft: #383432; --text: #ebdbb2; --text-muted: #d5c4a1; --text-dim: #b3a48f;
+  --danger: #ff6a55; --warning: #fabd2f; --ok: #b8bb26; --info: #83a598; --kind-type: #d3869b;
+  --syn-keyword: #ff6a55; --syn-string: #b8bb26; --syn-number: #d3869b; --syn-function: #8ec07c;
+  --syn-type: #fabd2f; --syn-property: #83a598; --syn-operator: #fe8019; --syn-comment: #a08f80;
+  --accent: #fe8019; --accent-bright: #fe8019; --accent-deep: #af3a03; --accent-fill: #fe8019; --on-accent: #1d2021;
+}
+/* Nord, de Arctic Ice Studio */
+[data-theme="nord-dark"] {
+  --bg: #242933; --bg-panel: #292e39; --bg-editor: #2e3440; --bg-elev: #333a47; --bg-elev-2: #394050;
+  --border: #4c566a; --border-soft: #3a4150; --text: #eceff4; --text-muted: #d8dee9; --text-dim: #b0b9c9;
+  --danger: #ec949c; --warning: #ebcb8b; --ok: #a3be8c; --info: #88c0d0; --kind-type: #c9a6c4;
+  --syn-keyword: #8fb0d1; --syn-string: #a3be8c; --syn-number: #c9a6c4; --syn-function: #88c0d0;
+  --syn-type: #8fbcbb; --syn-property: #d8dee9; --syn-operator: #8fb0d1; --syn-comment: #98a3b8;
+  --accent: #88c0d0; --accent-bright: #88c0d0; --accent-deep: #5e81ac; --accent-fill: #88c0d0; --on-accent: #242933;
+}
+/* Rosé Pine y Rosé Pine Dawn */
+[data-theme="rosepine-dark"] {
+  --bg: #13111c; --bg-panel: #191724; --bg-editor: #1c1a29; --bg-elev: #232034; --bg-elev-2: #2d2a42;
+  --border: #433f58; --border-soft: #2a273c; --text: #e0def4; --text-muted: #b5b1cf; --text-dim: #9994b3;
+  --danger: #eb6f92; --warning: #f6c177; --ok: #95c4ab; --info: #9ccfd8; --kind-type: #c4a7e7;
+  --syn-keyword: #5aa5c4; --syn-string: #f6c177; --syn-number: #ea9a97; --syn-function: #ebbcba;
+  --syn-type: #9ccfd8; --syn-property: #c4a7e7; --syn-operator: #a5a0bf; --syn-comment: #8f8aa8;
+  --accent: #ebbcba; --accent-bright: #ebbcba; --accent-deep: #b4637a; --accent-fill: #ebbcba; --on-accent: #191724;
+}
+[data-theme="rosepine-light"] {
+  --bg: #f2e9e1; --bg-panel: #f7efe8; --bg-editor: #faf4ed; --bg-elev: #fffaf3; --bg-elev-2: #efe5dd;
+  --border: #d9cec7; --border-soft: #e7ddd6; --text: #464261; --text-muted: #5b5674; --text-dim: #635e7c;
+  --danger: #a13f5c; --warning: #835204; --ok: #33665a; --info: #286983; --kind-type: #6d568d;
+  --syn-keyword: #286983; --syn-string: #8a5706; --syn-number: #a8465a; --syn-function: #9c4a52;
+  --syn-type: #37707a; --syn-property: #75609a; --syn-operator: #635e7c; --syn-comment: #6f6a87;
+  --accent: #b4637a; --accent-bright: #a5506a; --accent-deep: #97435d; --accent-fill: #a5506a;
+}
+/* Dracula, de Zeno Rocha */
+[data-theme="dracula-dark"] {
+  --bg: #1e1f29; --bg-panel: #21222c; --bg-editor: #282a36; --bg-elev: #2e303d; --bg-elev-2: #373949;
+  --border: #4d5066; --border-soft: #353746; --text: #f8f8f2; --text-muted: #cdcfdc; --text-dim: #aeb1c6;
+  --danger: #ff7b7b; --warning: #ffb86c; --ok: #50fa7b; --info: #8be9fd; --kind-type: #c9a5fb;
+  --syn-keyword: #ff79c6; --syn-string: #f1fa8c; --syn-number: #bd93f9; --syn-function: #50fa7b;
+  --syn-type: #8be9fd; --syn-property: #ffb86c; --syn-operator: #ff79c6; --syn-comment: #939ec8;
+  --accent: #bd93f9; --accent-bright: #c9a5fb; --accent-deep: #7a4de0; --accent-fill: #bd93f9; --on-accent: #1e1f29;
+}
+/* Everforest, de sainnhe */
+[data-theme="everforest-dark"] {
+  --bg: #20272b; --bg-panel: #262d32; --bg-editor: #2b3339; --bg-elev: #30393e; --bg-elev-2: #363f44;
+  --border: #505b60; --border-soft: #374045; --text: #d3c6aa; --text-muted: #c4bba2; --text-dim: #aab5ac;
+  --danger: #ee8f90; --warning: #dbbc7f; --ok: #a7c080; --info: #7fbbb3; --kind-type: #d699b6;
+  --syn-keyword: #e98587; --syn-string: #a7c080; --syn-number: #d699b6; --syn-function: #83c092;
+  --syn-type: #dbbc7f; --syn-property: #7fbbb3; --syn-operator: #e69875; --syn-comment: #96a39a;
+  --accent: #a7c080; --accent-bright: #a7c080; --accent-deep: #5f7a3a; --accent-fill: #a7c080; --on-accent: #20272b;
+}
+[data-theme="jetbrains-light"] {
+  --bg: #f3f4f6; --bg-panel: #f7f8fa; --bg-editor: #ffffff; --bg-elev: #ffffff; --bg-elev-2: #eef0f3;
+  --border: #d6dbe3; --border-soft: #e3e7ee; --text: #1f2a33; --text-muted: #55616e; --text-dim: #616d7a;
+}
+[data-theme="diamond-light"] {
+  --bg: #eef7fb; --bg-panel: #f4fafd; --bg-editor: #fbfeff; --bg-elev: #ffffff; --bg-elev-2: #e8f3f9;
+  --border: #cfe3ee; --border-soft: #deebf2; --text: #1f3642; --text-muted: #4d6877; --text-dim: #587280;
+}
+/* Solarized, de Ethan Schoonover */
+[data-theme="solarized-light"] {
+  --bg: #eee8d5; --bg-panel: #f4edda; --bg-editor: #fdf6e3; --bg-elev: #fffaeb; --bg-elev-2: #e9e2cc;
+  --border: #d3cbb4; --border-soft: #e3dcc6; --text: #3b535c; --text-muted: #4b6069; --text-dim: #546870;
+  --danger: #b92522; --warning: #7a5600; --ok: #526300; --info: #1b659c; --kind-type: #5156a5;
+  --syn-keyword: #5a6d00; --syn-string: #1c7069; --syn-number: #b8286d; --syn-function: #1d6aa4;
+  --syn-type: #856200; --syn-property: #b03d0e; --syn-operator: #546870; --syn-comment: #62737a;
+  --accent: #268bd2; --accent-bright: #1d6aa4; --accent-deep: #1b659c; --accent-fill: #1d6aa4;
+}
+
+/* Acentos; con data-accent="theme" queda el del tema */
+[data-accent="ruby"]     { --accent: #d7265b; --accent-bright: #ff4f86; --accent-deep: #8f1638; --accent-fill: #d7265b; --on-accent: #ffffff; }
+[data-accent="emerald"]  { --accent: #2f9e72; --accent-bright: #47c18f; --accent-deep: #1f6a4d; --accent-fill: #237d59; --on-accent: #ffffff; }
+[data-accent="sapphire"] { --accent: #2b7fff; --accent-bright: #5aa0ff; --accent-deep: #1f5fbf; --accent-fill: #2069d6; --on-accent: #ffffff; }
+[data-accent="amber"]    { --accent: #d08a1f; --accent-bright: #e7a63b; --accent-deep: #8a5a0e; --accent-fill: #d08a1f; --on-accent: #1c1206; }
+[data-accent="violet"]   { --accent: #8b5cf6; --accent-bright: #a37bff; --accent-deep: #6541c4; --accent-fill: #7a4de0; --on-accent: #ffffff; }
+:root,
+[data-theme] { --selection: color-mix(in srgb, var(--accent) 24%, transparent); --accent-text: var(--accent-bright); }
+[data-theme$="-light"] { --accent-text: var(--accent-deep); }

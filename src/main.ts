@@ -6,8 +6,7 @@ import { defaultKeymap, history, historyKeymap, indentWithTab, insertNewline, in
 import { acceptCompletion, autocompletion, closeBrackets, closeBracketsKeymap, type CompletionContext, type CompletionSource } from "@codemirror/autocomplete";
 import { searchKeymap, highlightSelectionMatches } from "@codemirror/search";
 import { cpp } from "@codemirror/lang-cpp";
-import { oneDarkHighlightStyle } from "@codemirror/theme-one-dark";
-import { bracketMatching, codeFolding, foldAll, foldCode, foldGutter, foldState, unfoldAll, unfoldCode, indentOnInput, indentUnit, syntaxHighlighting, defaultHighlightStyle } from "@codemirror/language";
+import { bracketMatching, codeFolding, foldAll, foldCode, foldGutter, foldState, unfoldAll, unfoldCode, indentOnInput, indentUnit, syntaxHighlighting } from "@codemirror/language";
 
 import { ALLOWED_TAB_SIZES, CPP_SNIPPETS, DEFAULT_SETTINGS } from "./editor/constants";
 import { cppSnippetSource, formatSnippetPreview, insertSnippet } from "./editor/snippets";
@@ -29,17 +28,20 @@ import { invoke } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { breakpointExtension, BreakpointStore, editConditionAtCursor, setBreakpoints, setStopLine, toggleBreakpointAtCursor } from "./editor/breakpoints";
 import { Debugger } from "./editor/debugger";
+import { AgentPanel, type EditorContext } from "./editor/agentPanel";
 import { GitPanel } from "./editor/gitPanel";
 import { GithubAccount } from "./editor/github";
 import { basicCompletion, canDebug, isCppPath, languageExtension, runKind } from "./editor/languages";
+import { isMarkdown, MarkdownPreview } from "./editor/markdownPreview";
 import type { NotebookView } from "./editor/notebook";
 import { signatureHelpExtension } from "./editor/signatureHelp";
 import { listProjectFiles, ProjectSearch, relativePath } from "./editor/projectSearch";
-import { loadPanelHeight, loadSession, savePanelHeight, saveSession } from "./editor/session";
+import { loadAgentPanel, loadPanelHeight, loadSession, saveAgentPanel, savePanelHeight, saveSession } from "./editor/session";
 import { TerminalPanel } from "./editor/terminal";
 import { renderOutline, renderSymbolSearchResults, type SymbolTarget } from "./editor/symbols";
 import { basename, createFile, createFolder, dirname, fileIcon, isTextLike, languageNameForPath, listDir, pathFromUri, pickFolder, readFile, removePath, renamePath, writeFile, type FsEntry } from "./editor/workspace";
 import { hydrateIcons, icon } from "./editor/icons";
+import { codeHighlight, isDarkTheme, UI_THEMES } from "./editor/themes";
 import type { EditorSettings, FindMatch } from "./editor/types";
 
 const BASE_DEFAULT_KEYMAP = defaultKeymap.filter((b) => b.run !== toggleComment && b.run !== toggleBlockComment);
@@ -103,6 +105,9 @@ class EditorApp {
   private terminal: TerminalPanel;
   private projectSearch: ProjectSearch;
   private git: GitPanel;
+  private agents: AgentPanel;
+  private preview: MarkdownPreview;
+  private previewOpen = false;
   private github: GithubAccount;
   private debug: Debugger;
   private breakpoints = new BreakpointStore();
@@ -128,7 +133,7 @@ class EditorApp {
   private snippetGridEl = this.mustGet<HTMLElement>("#snippet-grid");
   private tabSizeSelect = this.mustGet<HTMLSelectElement>("#setting-tab-size");
   private indentStyleSelect = this.mustGet<HTMLSelectElement>("#setting-indent-style");
-  private uiThemeSelect = this.mustGet<HTMLSelectElement>("#setting-ui-theme");
+  private uiThemeGrid = this.mustGet<HTMLElement>("#setting-ui-theme");
   private uiAccentSelect = this.mustGet<HTMLSelectElement>("#setting-ui-accent");
   private uiDensitySelect = this.mustGet<HTMLSelectElement>("#setting-ui-density");
   private autoIndentCheckbox = this.mustGet<HTMLInputElement>("#setting-auto-indent");
@@ -186,6 +191,7 @@ class EditorApp {
     this.settings = loadSettings();
     hydrateIcons(document);
     this.applyUiSettings();
+    this.renderThemeGrid();
     this.syncSettingsControls();
     this.renderSnippetGrid();
     this.minimap = new Minimap(this.mustGet<HTMLElement>("#minimap"));
@@ -230,6 +236,23 @@ class EditorApp {
         "Clonar de GitHub", "Nombre del repositorio",
       ),
       openFolder: (path) => this.openWorkspace(path),
+    });
+
+    this.agents = new AgentPanel(this.mustGet<HTMLElement>("#agent-panel"), {
+      root: () => this.workspaceRoot,
+      context: () => this.agentContext(),
+      projectFiles: async () => (this.workspaceRoot ? listProjectFiles(this.workspaceRoot) : []),
+      unsavedFiles: () => this.unsavedFiles(),
+      openFile: (path) => void this.openFile(path),
+      insertCode: (code) => this.insertCode(code),
+      openFolder: () => void this.openFolder(),
+      setStatus: (message) => this.setStatus(message),
+      onFilesChanged: async () => { await this.syncOpenFilesFromDisk(); await this.renderFileTree(); await this.git.refresh(); },
+      onVisibility: (visible) => this.onAgentVisibility(visible),
+    });
+    this.preview = new MarkdownPreview(this.mustGet<HTMLElement>("#markdown-preview"), {
+      imageUrl: (target) => invoke<string>("preview_url", { root: this.workspaceRoot, path: this.besideActiveFile(target) }),
+      openFile: (target) => void this.openFile(this.besideActiveFile(target)),
     });
 
     this.panes = [this.createPane()];
@@ -359,7 +382,9 @@ class EditorApp {
       this.scheduleInlayHints();
       this.scheduleOutlineRefresh();
       this.scheduleAutoSave();
+      this.preview.scheduleRender();
     }
+    if (update.docChanged || update.selectionSet) this.agents.refreshContext();
     if (update.geometryChanged || update.docChanged || update.viewportChanged) this.minimap.scheduleSync();
     if (update.docChanged || update.selectionSet) this.syncDirty();
   }
@@ -505,6 +530,8 @@ class EditorApp {
     this.editorMetaEl.textContent = "UTF-8";
     this.showPaneKind(this.pane, false);
     this.showStartScreen(true);
+    this.refreshPreview();
+    this.agents.refreshContext();
     this.view.dispatch({ changes: { from: 0, to: this.view.state.doc.length, insert: "" }, selection: { anchor: 0 }, effects: setBreakpoints.of([]), annotations: localChange.of(true) });
     this.syncDirty();
   }
@@ -839,6 +866,7 @@ class EditorApp {
     await this.renderFileTree();
     this.setStatus(`Carpeta abierta: ${folder}`);
     this.lsp.setRoot(folder);
+    this.agents.onWorkspaceChanged();
     const active = this.getActiveFile();
     if (active) void this.lsp.openDocument(active.path); else this.showStartScreen(true);
   }
@@ -1038,6 +1066,8 @@ class EditorApp {
     this.updateStatus();
     void this.refreshOutline();
     this.mustGet<HTMLElement>("#minimap").classList.toggle("is-empty", this.isNotebook(next));
+    this.refreshPreview();
+    this.agents.refreshContext();
     const kind = runKind(next.path);
     this.mustGet<HTMLElement>("#build-panel").classList.toggle("is-file", kind !== null);
     this.mustGet<HTMLElement>("#btn-run").title = kind === "script" ? `Ejecutar ${next.name} (F5)`
@@ -1265,6 +1295,9 @@ class EditorApp {
       { id: "split-editor", label: this.panes.length > 1 ? "Quitar la división del editor" : "Dividir el editor", category: "Vista", shortcut: "Ctrl+\\", run: () => this.toggleSplit() },
       { id: "debug-stop", label: "Detener la depuración", category: "Depurador", shortcut: "Shift+F5", run: () => void this.debug.stop() },
       { id: "toggle-terminal", label: "Mostrar / ocultar terminal", category: "Vista", shortcut: "Ctrl+J", run: () => this.toggleTerminal() },
+      { id: "agent-toggle", label: "Mostrar / ocultar agentes de IA", category: "IA", shortcut: "Ctrl+Shift+A", run: () => this.agents.toggle() },
+      { id: "agent-ask", label: "Preguntar a la IA por la selección", category: "IA", run: () => this.agents.ask() },
+      { id: "markdown-preview", label: "Vista previa de Markdown", category: "Vista", shortcut: "Ctrl+Shift+V", run: () => this.togglePreview() },
       { id: "fold-all", label: "Plegar todo", category: "Editor", shortcut: "Ctrl+Alt+[", run: () => { foldAll(this.view); this.setStatus("Todos los bloques plegados"); } },
       { id: "unfold-all", label: "Desplegar todo", category: "Editor", shortcut: "Ctrl+Alt+]", run: () => { unfoldAll(this.view); this.setStatus("Todos los bloques desplegados"); } },
 
@@ -1560,12 +1593,8 @@ class EditorApp {
     return keymap.of([{ key: "Enter", run, shift: run }]);
   }
 
-  private isDarkTheme(): boolean {
-    return this.settings.uiTheme !== "jetbrains-light" && this.settings.uiTheme !== "diamond-light";
-  }
-
   private highlightExtension(): Extension {
-    return syntaxHighlighting(this.isDarkTheme() ? oneDarkHighlightStyle : defaultHighlightStyle, { fallback: true });
+    return syntaxHighlighting(codeHighlight);
   }
 
   private async loadLanguage(path: string): Promise<void> {
@@ -1579,7 +1608,7 @@ class EditorApp {
   }
 
   private editorThemeExtension(): Extension {
-    const dark = this.isDarkTheme();
+    const dark = isDarkTheme(this.settings.uiTheme);
     const theme = EditorView.theme({
       "&": { height: "100%", backgroundColor: "transparent", color: "var(--text)", fontSize: "14px" },
       ".cm-scroller": { fontFamily: "var(--mono)", lineHeight: "1.65", overflow: "auto" },
@@ -1614,6 +1643,30 @@ class EditorApp {
 
     return theme;
   }
+  /** Cada muestra lleva su propio `data-theme`, así que se dibuja con los colores de ese tema. */
+  private renderThemeGrid(): void {
+    this.uiThemeGrid.replaceChildren(...UI_THEMES.map(({ id, label }) => {
+      const card = document.createElement("label");
+      card.className = "theme-card";
+      const input = document.createElement("input");
+      input.type = "radio";
+      input.name = "ui-theme";
+      input.value = id;
+      const sample = document.createElement("code");
+      sample.dataset.theme = id;
+      sample.setAttribute("aria-hidden", "true");
+      for (const [kind, text] of [["keyword", "int"], ["function", " main"], ["operator", "()"], ["comment", "\n// 龙"], ["string", "\n\"hola\""]] as const) {
+        const part = document.createElement("span");
+        part.style.color = `var(--syn-${kind})`;
+        part.textContent = text;
+        sample.append(part);
+      }
+      card.append(input, sample, label);
+      input.addEventListener("change", () => { this.settings.uiTheme = id; this.applySettings(`Tema: ${label}`); });
+      return card;
+    }));
+  }
+
   private applyUiSettings(): void {
     document.body.dataset.theme = this.settings.uiTheme;
     document.body.dataset.accent = this.settings.uiAccent;
@@ -1641,7 +1694,7 @@ class EditorApp {
     this.scheduleInlayHints(150);
     if (status) this.setStatus(status);
   }
-  private applyVisualSettings(): void { this.terminal.refreshTheme(); this.debug.console.refreshTheme(); for (const pane of this.panes) pane.sticky.setEnabled(this.settings.stickyScroll); this.minimap.setEnabled(this.settings.minimap); }
+  private applyVisualSettings(): void { this.terminal.refreshTheme(); this.debug.console.refreshTheme(); this.agents.refreshTheme(); for (const pane of this.panes) pane.sticky.setEnabled(this.settings.stickyScroll); this.minimap.setEnabled(this.settings.minimap); }
 
   /** Estado detallado del editor, ahora dentro del panel de Comandos. */
   private renderCommandsStatus(): void {
@@ -1668,7 +1721,7 @@ class EditorApp {
 
   private syncSettingsControls(): void {
     this.tabSizeSelect.value = String(this.settings.tabSize); this.indentStyleSelect.value = this.settings.indentStyle;
-    this.uiThemeSelect.value = this.settings.uiTheme;
+    this.uiThemeGrid.querySelector<HTMLInputElement>(`input[value="${this.settings.uiTheme}"]`)!.checked = true;
     this.uiAccentSelect.value = this.settings.uiAccent;
     this.uiDensitySelect.value = this.settings.uiDensity;
     this.autoIndentCheckbox.checked = this.settings.autoIndent; this.autoCloseCheckbox.checked = this.settings.autoCloseBrackets;
@@ -1679,7 +1732,7 @@ class EditorApp {
     this.inlayHintsCheckbox.checked = this.settings.inlayHints;
     this.renderCommandsStatus();
   }
-  private openSettings(): void { this.commandsOverlay.classList.add("hidden"); this.syncSettingsControls(); this.settingsOverlay.classList.remove("hidden"); this.tabSizeSelect.focus(); this.setStatus("Ajustes del editor"); }
+  private openSettings(): void { this.commandsOverlay.classList.add("hidden"); this.syncSettingsControls(); this.settingsOverlay.classList.remove("hidden"); this.uiThemeGrid.querySelector<HTMLInputElement>("input:checked")!.focus(); this.setStatus("Ajustes del editor"); }
   private closeSettings(): void { this.settingsOverlay.classList.add("hidden"); this.view.focus(); }
   private openCommands(): void { this.settingsOverlay.classList.add("hidden"); this.renderCommandsStatus(); this.commandsOverlay.classList.remove("hidden"); this.commandsDoneBtn.focus(); this.setStatus("Comandos y atajos"); }
   private closeCommands(): void { this.commandsOverlay.classList.add("hidden"); this.view.focus(); }
@@ -1750,7 +1803,6 @@ class EditorApp {
 
     this.tabSizeSelect.addEventListener("change", () => { const v = Number(this.tabSizeSelect.value); if (!ALLOWED_TAB_SIZES.some((s) => s === v)) return; this.settings.tabSize = v; this.applySettings(`Tamaño de tabulación: ${v}`); });
     this.indentStyleSelect.addEventListener("change", () => { this.settings.indentStyle = this.indentStyleSelect.value === "tabs" ? "tabs" : "spaces"; this.applySettings(this.settings.indentStyle === "tabs" ? "Indentación con tabulaciones" : "Indentación con espacios"); });
-    this.uiThemeSelect.addEventListener("change", () => { this.settings.uiTheme = this.uiThemeSelect.value as EditorSettings["uiTheme"]; this.applySettings(`Tema: ${this.uiThemeSelect.selectedOptions[0]?.textContent ?? this.settings.uiTheme}`); });
     this.uiAccentSelect.addEventListener("change", () => { this.settings.uiAccent = this.uiAccentSelect.value as EditorSettings["uiAccent"]; this.applySettings(`Acento: ${this.uiAccentSelect.selectedOptions[0]?.textContent ?? this.settings.uiAccent}`); });
     this.uiDensitySelect.addEventListener("change", () => { this.settings.uiDensity = this.uiDensitySelect.value as EditorSettings["uiDensity"]; this.applySettings(`Densidad: ${this.uiDensitySelect.selectedOptions[0]?.textContent ?? this.settings.uiDensity}`); });
     this.autoIndentCheckbox.addEventListener("change", () => { this.settings.autoIndent = this.autoIndentCheckbox.checked; this.applySettings(this.settings.autoIndent ? "Auto-indentación activada" : "Auto-indentación desactivada"); });
@@ -1775,6 +1827,9 @@ class EditorApp {
     on("#btn-debug", () => void this.startDebugging());
     on("#lsp-info", () => void this.lsp.install());
     this.bindPanelDivider();
+    this.bindAgentDivider();
+    on("#btn-toggle-agent", () => this.agents.toggle());
+    on("#btn-markdown-preview", () => this.togglePreview());
     on("#btn-run", () => void this.run());
     on("#btn-start-folder", () => void this.openFolder());
     on("#btn-start-file", () => this.openNewItemDialog("file"));
@@ -1860,7 +1915,8 @@ class EditorApp {
     if (mod && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "j") { event.preventDefault(); event.stopPropagation(); this.toggleTerminal(); return; }
     // El resto de atajos (Ctrl+R, Ctrl+O, F2…) pertenecen a la shell o al programa que corre en ella.
     if (this.handleDebugKey(event)) return;
-    if ((event.target as Element | null)?.closest?.("#terminal-panel, #debug-console")) return;
+    if (mod && event.shiftKey && !event.altKey && event.key.toLowerCase() === "a") { event.preventDefault(); event.stopPropagation(); this.agents.toggle(); return; }
+    if ((event.target as Element | null)?.closest?.("#terminal-panel, #debug-console, #agent-terminals")) return;
     if (settingsOpen || commandsOpen || paletteOpen) return;
     const modalOpen = ["#rename-overlay", "#new-item-overlay", "#lsp-results-overlay", "#symbol-search-overlay", "#symbol-rename-overlay", "#code-actions-overlay", "#new-project-overlay", "#project-config-overlay", "#project-search-overlay"].some((sel) => {
       const el = document.querySelector(sel);
@@ -1899,6 +1955,7 @@ class EditorApp {
     else if ((key === "1" || key === "2") && !event.shiftKey && !event.altKey) { event.preventDefault(); this.panes[Number(key) - 1]?.view.focus(); }
     else if (key === "f" && event.shiftKey) { event.preventDefault(); this.openProjectSearch(); }
     else if (key === "g" && event.shiftKey) { event.preventDefault(); event.stopPropagation(); this.showSidebar("git"); }
+    else if (key === "v" && event.shiftKey && this.activePath && isMarkdown(this.activePath)) { event.preventDefault(); this.togglePreview(); }
     else if (key === "p") { event.preventDefault(); void this.openQuickOpen(); }
     else if (key === "f") { event.preventDefault(); this.openFindBar(false); }
     else if (key === "h") { event.preventDefault(); this.openFindBar(true); }
@@ -2476,6 +2533,79 @@ class EditorApp {
       e.preventDefault();
       savePanelHeight(resize(panel().offsetHeight + (e.key === "ArrowUp" ? 24 : -24)));
     });
+  }
+
+  // -------------------------
+  // Agentes de IA y vista previa
+  // -------------------------
+
+  private agentContext(): EditorContext | null {
+    const file = this.getActiveFile();
+    if (!file) return null;
+    const { state } = this.view;
+    const { from, to, empty } = state.selection.main;
+    if (empty || this.isNotebook(file)) return { path: file.path, selection: null };
+    return { path: file.path, selection: { from: state.doc.lineAt(from).number, to: state.doc.lineAt(to).number, text: state.sliceDoc(from, to) } };
+  }
+
+  private insertCode(code: string): void {
+    const file = this.getActiveFile();
+    if (!file || this.isNotebook(file)) { this.setStatus("Abre un archivo de texto para insertar el código"); return; }
+    this.view.dispatch(this.view.state.replaceSelection(code), { scrollIntoView: true, userEvent: "input.paste" });
+    this.view.focus();
+  }
+
+  private onAgentVisibility(visible: boolean): void {
+    this.mustGet<HTMLElement>("#btn-toggle-agent").setAttribute("aria-pressed", String(visible));
+    saveAgentPanel({ ...loadAgentPanel(), open: visible });
+    if (!visible) this.view?.focus();
+  }
+
+  private bindAgentDivider(): void {
+    const divider = this.mustGet<HTMLElement>("#agent-divider");
+    const panel = this.mustGet<HTMLElement>("#agent-panel");
+    const saved = loadAgentPanel();
+    const resize = (width: number) => panel.style.setProperty("--agent-width", `${Math.max(0, Math.round(width))}px`);
+    // El CSS limita el ancho: se guarda el que de verdad tiene.
+    const save = () => saveAgentPanel({ open: true, width: panel.offsetWidth });
+    if (saved.width) resize(saved.width);
+    divider.addEventListener("pointerdown", (e) => { if (e.button === 0) { e.preventDefault(); divider.setPointerCapture(e.pointerId); } });
+    divider.addEventListener("pointermove", (e) => { if (divider.hasPointerCapture(e.pointerId)) resize(panel.getBoundingClientRect().right - e.clientX); });
+    divider.addEventListener("lostpointercapture", save);
+    divider.addEventListener("dblclick", () => { panel.style.removeProperty("--agent-width"); saveAgentPanel({ open: true, width: 0 }); });
+    divider.addEventListener("keydown", (e) => {
+      if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+      e.preventDefault();
+      resize(panel.offsetWidth + (e.key === "ArrowLeft" ? 24 : -24));
+      save();
+    });
+    if (saved.open) this.agents.show(false);
+  }
+
+  /** Ruta de `target`, que en un archivo Markdown es relativa a su carpeta o, con `/`, al proyecto. */
+  private besideActiveFile(target: string): string {
+    const relative = decodeURIComponent(target.split(/[?#]/)[0]!);
+    const base = relative.startsWith("/") && this.workspaceRoot ? this.workspaceRoot : dirname(this.activePath ?? "");
+    const parts: string[] = [];
+    for (const part of `${base}/${relative}`.replace(/\\/g, "/").split("/")) {
+      if (part === "..") parts.pop();
+      else if (part !== "." && (part || !parts.length)) parts.push(part);
+    }
+    return parts.join("/");
+  }
+
+  private togglePreview(): void {
+    if (!this.activePath || !isMarkdown(this.activePath)) { this.setStatus("Abre un archivo Markdown para ver la vista previa"); return; }
+    this.previewOpen = !this.previewOpen;
+    this.refreshPreview();
+  }
+
+  private refreshPreview(): void {
+    const path = this.activePath && isMarkdown(this.activePath) ? this.activePath : null;
+    const button = this.mustGet<HTMLElement>("#btn-markdown-preview");
+    button.classList.toggle("hidden", !path);
+    button.setAttribute("aria-pressed", String(this.previewOpen));
+    this.preview.attach(path && this.previewOpen ? this.view : null, path ?? "");
   }
 
   private showBuildPanel(): void {

@@ -1,4 +1,5 @@
 import { ALLOWED_TAB_SIZES, DEFAULT_SETTINGS, SETTINGS_STORAGE_KEY } from "./constants";
+import { UI_THEMES } from "./themes";
 import type { EditorSettings } from "./types";
 
 export function loadSettings(): EditorSettings {
@@ -18,10 +19,9 @@ export function loadSettings(): EditorSettings {
         ? parsed.indentStyle
         : DEFAULT_SETTINGS.indentStyle;
 
-    const uiThemeValues = ["ruby-dark", "onyx-dark", "jade-dark", "jetbrains-light", "diamond-light"] as const;
-    const uiAccentValues = ["ruby", "emerald", "sapphire", "amber", "violet"] as const;
+    const uiAccentValues = ["theme", "ruby", "emerald", "sapphire", "amber", "violet"] as const;
     const uiDensityValues = ["comfortable", "compact"] as const;
-    const uiTheme = uiThemeValues.includes(parsed.uiTheme as any) ? (parsed.uiTheme as EditorSettings["uiTheme"]) : DEFAULT_SETTINGS.uiTheme;
+    const uiTheme = UI_THEMES.find((theme) => theme.id === parsed.uiTheme)?.id ?? DEFAULT_SETTINGS.uiTheme;
     const uiAccent = uiAccentValues.includes(parsed.uiAccent as any) ? (parsed.uiAccent as EditorSettings["uiAccent"]) : DEFAULT_SETTINGS.uiAccent;
     const uiDensity = uiDensityValues.includes(parsed.uiDensity as any) ? (parsed.uiDensity as EditorSettings["uiDensity"]) : DEFAULT_SETTINGS.uiDensity;
 

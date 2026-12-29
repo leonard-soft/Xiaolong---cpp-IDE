@@ -1,5 +1,10 @@
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { markdownLanguage } from "@codemirror/lang-markdown";
+import { LanguageDescription, type LanguageSupport } from "@codemirror/language";
+import { languages } from "@codemirror/language-data";
+import { highlightCode } from "@lezer/highlight";
+import { icon, type IconName } from "./icons";
+import { codeHighlight } from "./themes";
 
 type SyntaxNode = ReturnType<typeof markdownLanguage.parser.parse>["topNode"];
 
@@ -15,8 +20,76 @@ const HIDDEN = new Set([
   "CodeInfo", "LinkTitle", "LinkLabel", "LinkReference", "TableDelimiter", "Comment", "CommentBlock", "ProcessingInstruction",
 ]);
 
+export type MarkdownOptions = {
+  /** Contenido de una imagen adjunta a la celda de un cuaderno. */
+  attachment?: (name: string) => string | null;
+  /** Pone la dirección de una imagen que no es de internet, como `docs/captura.png`. */
+  localImage?: (target: string, img: HTMLImageElement) => void;
+  /** Abre un enlace que no es de internet, como `docs/uso.md` o `#instalar`. */
+  openLink?: (target: string) => void;
+  /** Añade a cada bloque de código un botón que lo inserta en el editor. */
+  insertCode?: (code: string) => void;
+  /** Anota en cada bloque la línea del texto de la que sale. */
+  lines?: boolean;
+};
+
+function paintCode(target: HTMLElement, code: string, support: LanguageSupport): void {
+  const result = document.createDocumentFragment();
+  highlightCode(code, support.language.parser.parse(code), codeHighlight, (text, classes) => {
+    if (!classes) { result.append(text); return; }
+    const span = document.createElement("span");
+    span.className = classes;
+    span.textContent = text;
+    result.append(span);
+  }, () => result.append("\n"));
+  target.replaceChildren(result);
+}
+
+function codeAction(name: IconName, title: string, run: (button: HTMLButtonElement) => void): HTMLButtonElement {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "code-action";
+  button.title = title;
+  button.setAttribute("aria-label", title);
+  button.append(icon(name));
+  button.addEventListener("click", () => run(button));
+  return button;
+}
+
+function codeBlock(code: string, info: string, insert?: (code: string) => void): HTMLElement {
+  const block = document.createElement("div");
+  block.className = "code-block";
+  const header = document.createElement("div");
+  header.className = "code-header";
+  const label = document.createElement("span");
+  const name = info.trim().split(/[\s{:,]/)[0] ?? "";
+  const description = name ? LanguageDescription.matchLanguageName(languages, name, true) : null;
+  label.textContent = description?.name ?? name;
+  const pre = document.createElement("pre");
+  const body = document.createElement("code");
+  body.textContent = code;
+  pre.append(body);
+  header.append(label);
+  if (insert) header.append(codeAction("corner-down-right", "Insertar en el editor", () => insert(code)));
+  header.append(codeAction("copy", "Copiar", (button) => {
+    void navigator.clipboard.writeText(code).then(() => {
+      button.replaceChildren(icon("check"));
+      window.setTimeout(() => button.replaceChildren(icon("copy")), 1500);
+    });
+  }));
+  block.append(header, pre);
+  if (description?.support) paintCode(body, code, description.support);
+  else if (description) void description.load().then((support) => paintCode(body, code, support), () => { /* se queda sin color */ });
+  return block;
+}
+
+/** Identificador de un título para los enlaces `#titulo`, como los de GitHub. */
+export function headingSlug(text: string): string {
+  return text.trim().toLowerCase().replace(/[^\p{L}\p{N}\s_-]/gu, "").replace(/\s/g, "-");
+}
+
 /** Convierte Markdown en elementos; nada del texto se interpreta como HTML. */
-export function renderMarkdown(source: string, attachment: (name: string) => string | null = () => null): DocumentFragment {
+export function renderMarkdown(source: string, options: MarkdownOptions = {}): DocumentFragment {
   const slice = (node: SyntaxNode) => source.slice(node.from, node.to);
 
   const content = (node: SyntaxNode, into: Node): void => {
@@ -43,7 +116,11 @@ export function renderMarkdown(source: string, attachment: (name: string) => str
     const { name } = node;
     if (HIDDEN.has(name)) return;
     const heading = /^ATXHeading(\d)$/.exec(name);
-    if (heading) { element(`h${heading[1]}`, node, into); return; }
+    if (heading) {
+      const el = element(`h${heading[1]}`, node, into);
+      el.dataset.slug = headingSlug(el.textContent ?? "");
+      return;
+    }
     if (name === "TableCell") { element(node.parent?.name === "TableHeader" ? "th" : "td", node, into); return; }
     if (TAGS[name]) {
       const el = element(TAGS[name], node, into);
@@ -52,9 +129,8 @@ export function renderMarkdown(source: string, attachment: (name: string) => str
     }
     switch (name) {
       case "FencedCode": case "CodeBlock": {
-        const pre = document.createElement("pre");
-        pre.textContent = node.getChildren("CodeText").map(slice).join("");
-        into.appendChild(pre);
+        const info = node.getChild("CodeInfo");
+        into.appendChild(codeBlock(node.getChildren("CodeText").map(slice).join(""), info ? slice(info) : "", options.insertCode));
         break;
       }
       case "HorizontalRule": into.appendChild(document.createElement("hr")); break;
@@ -79,11 +155,13 @@ export function renderMarkdown(source: string, attachment: (name: string) => str
         const marks = node.getChildren("LinkMark");
         const alt = marks.length > 1 ? source.slice(marks[0]!.to, marks[1]!.from) : "";
         const target = url ? slice(url) : "";
-        const src = target.startsWith("attachment:") ? attachment(decodeURI(target.slice("attachment:".length))) : /^(https:|data:image\/)/i.test(target) ? target : null;
-        if (!src) { into.appendChild(document.createTextNode(alt || target)); break; }
+        const attached = target.startsWith("attachment:");
+        const src = attached ? options.attachment?.(decodeURI(target.slice("attachment:".length))) ?? null : /^(https:|data:image\/)/i.test(target) ? target : null;
+        const local = !src && !attached && target && !/^[a-z][\w+.-]*:/i.test(target) ? options.localImage : undefined;
+        if (!src && !local) { into.appendChild(document.createTextNode(alt || target)); break; }
         const img = document.createElement("img");
-        img.src = src;
         img.alt = alt;
+        if (src) img.src = src; else local!(target, img);
         into.appendChild(img);
         break;
       }
@@ -98,6 +176,9 @@ export function renderMarkdown(source: string, attachment: (name: string) => str
         if (/^(https?:|mailto:)/i.test(href)) {
           el.href = href;
           el.addEventListener("click", (event) => { event.preventDefault(); void openUrl(href); });
+        } else if (options.openLink && target && !/^[a-z][\w+.-]+:/i.test(target)) {
+          el.href = "#";
+          el.addEventListener("click", (event) => { event.preventDefault(); options.openLink!(target); });
         }
         into.appendChild(el);
         break;
@@ -107,6 +188,16 @@ export function renderMarkdown(source: string, attachment: (name: string) => str
   };
 
   const result = document.createDocumentFragment();
-  content(markdownLanguage.parser.parse(source).topNode, result);
+  const root = markdownLanguage.parser.parse(source).topNode;
+  if (!options.lines) { content(root, result); return result; }
+  let line = 1;
+  let position = 0;
+  for (let child = root.firstChild; child; child = child.nextSibling) {
+    for (; position < child.from; position++) if (source.charCodeAt(position) === 10) line++;
+    const before = result.childNodes.length;
+    convert(child, result);
+    const el = result.childNodes[before];
+    if (el instanceof HTMLElement) el.dataset.line = String(line);
+  }
   return result;
 }

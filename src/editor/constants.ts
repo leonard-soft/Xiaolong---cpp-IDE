@@ -18,7 +18,7 @@ export const DEFAULT_SETTINGS: EditorSettings = {
   inlayHints: true,
   autoSave: false,
   uiTheme: "ruby-dark",
-  uiAccent: "ruby",
+  uiAccent: "theme",
   uiDensity: "comfortable",
 };
 

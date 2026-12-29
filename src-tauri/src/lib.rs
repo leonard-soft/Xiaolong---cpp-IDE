@@ -1,3 +1,4 @@
+mod agents;
 mod debug;
 mod fs;
 mod git;
@@ -12,6 +13,7 @@ mod task_runner;
 mod terminal;
 mod tools;
 
+use agents::AgentState;
 use debug::DebugState;
 use github::GithubState;
 use lsp::LspState;
@@ -33,6 +35,7 @@ pub fn run() {
         .manage(GithubState::default())
         .manage(NotebookState::default())
         .manage(PreviewState::default())
+        .manage(AgentState::default())
         .invoke_handler(tauri::generate_handler![
             fs::fs_read_file,
             fs::fs_write_file,
@@ -88,6 +91,11 @@ pub fn run() {
             terminal::terminal_resize,
             terminal::terminal_ack,
             terminal::terminal_close,
+            agents::agents_list,
+            agents::agent_start,
+            agents::agent_send,
+            agents::agent_stop,
+            agents::agent_terminal,
             debug::debug_start,
             debug::debug_start_file,
             debug::debug_send,
@@ -119,6 +127,7 @@ pub fn run() {
             if let tauri::RunEvent::Exit = event {
                 app.state::<TaskState>().kill();
                 app.state::<NotebookState>().kill_all();
+                app.state::<AgentState>().kill_all();
                 app.state::<DebugState>().close(&app.state::<TerminalState>(), None);
             }
         });
