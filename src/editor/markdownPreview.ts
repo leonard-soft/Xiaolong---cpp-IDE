@@ -1,5 +1,6 @@
 import type { EditorView } from "@codemirror/view";
 import { headingSlug, renderMarkdown } from "./markdown";
+import { basename } from "./workspace";
 
 type PreviewHost = {
   /** Dirección con la que se puede mostrar una imagen del proyecto. */
@@ -7,38 +8,65 @@ type PreviewHost = {
   openFile(target: string): void;
 };
 
-/** Vista previa del archivo Markdown activo, al lado del editor y con su mismo desplazamiento. */
+/** Vista previa de un archivo Markdown. Si además está en un editor, sigue su desplazamiento. */
 export class MarkdownPreview {
+  private el: HTMLElement;
+  private path: string | null = null;
+  private text: () => string = () => "";
+  private rendered: string | null = null;
   private view: EditorView | null = null;
   private frame = 0;
   /** Las direcciones de las imágenes se conservan para que no parpadeen al escribir. */
   private images = new Map<string, Promise<string>>();
   private readonly onScroll = () => this.sync();
 
-  constructor(private el: HTMLElement, private host: PreviewHost) {}
+  constructor(private panel: HTMLElement, private host: PreviewHost) {
+    this.el = panel.querySelector<HTMLElement>(".preview-body")!;
+  }
 
-  /** Muestra el documento de `view`, o se oculta con `null`. */
-  attach(view: EditorView | null, path = ""): void {
+  /** Muestra el texto de `path`; `view` es el editor que lo tiene abierto, si lo hay. */
+  show(path: string, text: () => string, view: EditorView | null): void {
+    if (this.path !== path) {
+      this.images.clear();
+      this.rendered = null;
+      this.el.scrollTop = 0;
+      const title = this.panel.querySelector<HTMLElement>(".pane-title")!;
+      title.textContent = `Vista previa: ${basename(path)}`;
+      title.title = path;
+    }
+    this.path = path;
+    this.text = text;
+    this.setView(view);
+    this.panel.classList.remove("hidden");
+    this.scheduleRender();
+  }
+
+  hide(): void {
+    this.path = null;
+    this.setView(null);
+    this.panel.classList.add("hidden");
+    this.el.replaceChildren();
+  }
+
+  private setView(view: EditorView | null): void {
+    if (view === this.view) return;
     this.view?.scrollDOM.removeEventListener("scroll", this.onScroll);
-    if (this.el.dataset.path !== path) this.images.clear();
-    this.el.dataset.path = path;
     this.view = view;
-    this.el.classList.toggle("hidden", !view);
-    if (!view) { this.el.replaceChildren(); return; }
-    view.scrollDOM.addEventListener("scroll", this.onScroll, { passive: true });
-    this.render();
+    view?.scrollDOM.addEventListener("scroll", this.onScroll, { passive: true });
   }
 
   scheduleRender(): void {
-    if (!this.view || this.frame) return;
+    if (!this.path || this.frame) return;
     this.frame = requestAnimationFrame(() => { this.frame = 0; this.render(); });
   }
 
   private render(): void {
-    if (!this.view) return;
+    const text = this.text();
+    if (!this.path || text === this.rendered) return;
+    this.rendered = text;
     const article = document.createElement("article");
     article.className = "markdown";
-    article.append(renderMarkdown(this.view.state.doc.toString(), {
+    article.append(renderMarkdown(text, {
       lines: true,
       localImage: (target, img) => {
         let url = this.images.get(target);

@@ -2,7 +2,7 @@ const SESSION_STORAGE_KEY = "cpp-ide.session.v1";
 const AGENT_PANEL_KEY = "cpp-ide.agent-panel.v1";
 const PANEL_HEIGHT_KEY = "cpp-ide.panel-height.v1";
 
-export type Session = { root: string | null; files: string[]; active: string | null; /** Archivo del segundo editor con la vista dividida. */ split: string | null };
+export type Session = { root: string | null; files: string[]; active: string | null; /** Archivo del segundo editor con la vista dividida. */ split: string | null; /** Markdown de la vista previa. */ preview: string | null };
 
 export function loadSession(): Session | null {
   try {
@@ -15,6 +15,7 @@ export function loadSession(): Session | null {
       files: Array.isArray(parsed.files) ? parsed.files.filter((f) => typeof f === "string") : [],
       active: typeof parsed.active === "string" ? parsed.active : null,
       split: typeof parsed.split === "string" ? parsed.split : null,
+      preview: typeof parsed.preview === "string" ? parsed.preview : null,
     };
   } catch {
     return null;

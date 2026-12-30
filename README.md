@@ -66,14 +66,14 @@ Los ajustes se aplican en caliente mediante `Compartment` y se guardan en `local
 
 ## Project features
 
-- Vista previa de Markdown (`Ctrl+Shift+V`) al lado del editor, con imágenes del proyecto, tablas y código coloreado.
+- Vista previa de Markdown (`Ctrl+Shift+V`) al lado del editor, con imágenes del proyecto, tablas y código coloreado. Sigue abierta al cambiar de archivo o cerrar la pestaña del Markdown.
 - 16 temas con vista previa en **Ajustes**; sus colores están en `src/themes.css` y la lista en `src/editor/themes.ts`.
 - Terminal integrada (`Ctrl+J`), con varias pestañas, con la shell del usuario y abierta en la carpeta del proyecto. Copiar y pegar: `Ctrl+Shift+C` / `Ctrl+Shift+V`.
 - Abrir archivo por nombre (`Ctrl+P`), buscar y reemplazar texto en todo el proyecto (`Ctrl+Shift+F`) y formatear (`Shift+Alt+F`; en C/C++, según `.clang-format`).
 - Ayuda de parámetros al escribir una llamada (`Ctrl+Shift+Espacio`), resaltado para CMake, JSON, YAML, Markdown, Python y otros lenguajes, y autoguardado opcional en **Ajustes**.
 - Al iniciar se recuperan la última carpeta y sus pestañas.
 - Depurador (`F6` compila y depura; requiere GDB 14 o superior): breakpoints con clic en el margen o `F9`, con condición (clic derecho o `Shift+F9`), `F5` continuar, `F10` siguiente, `F11` entrar, `Shift+F11` salir, `Shift+F5` detener. Muestra variables, expresiones, pila de llamadas, hilos y la consola del programa. Usa el perfil **Debug** para tener símbolos.
-- Vista dividida (`Ctrl+\`): dos archivos a la vez, o el mismo en dos sitios.
+- Vista dividida (`Ctrl+\`): dos archivos a la vez, o el mismo en dos sitios. Arrastra una pestaña o un archivo del árbol a un lado del editor para dividirlo; `Ctrl+clic` en el árbol, o **Abrir al lado** en el menú de un archivo o pestaña, lo abre en el otro editor.
 - Panel Git (`Ctrl+Shift+G`): estado, diff, preparar, descartar, commit, ramas, traer y subir. Usa el `git` instalado y sus credenciales.
 - Conexión con GitHub desde el panel Git: con el navegador o con un token, para clonar, traer y subir sin configurar claves. La cuenta se guarda en el llavero del sistema.
 - Marcas en el margen de las líneas que cambiaron según Git (clic para ver lo anterior o deshacer), autor de la línea del cursor y botones para resolver conflictos en el propio editor.

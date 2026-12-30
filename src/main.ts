@@ -35,6 +35,7 @@ import { GitPanel } from "./editor/gitPanel";
 import { GithubAccount } from "./editor/github";
 import { basicCompletion, canDebug, isCppPath, isMarkdown, languageExtension, runKind } from "./editor/languages";
 import { lineDiff } from "./editor/lineDiff";
+import { makeDraggable, type DropZone } from "./editor/fileDrag";
 import type { MarkdownPreview } from "./editor/markdownPreview";
 import type { NotebookView } from "./editor/notebook";
 import { signatureHelpExtension } from "./editor/signatureHelp";
@@ -120,7 +121,8 @@ class EditorApp {
   private agentsLoading: Promise<AgentPanel> | null = null;
   private preview: MarkdownPreview | null = null;
   private previewLoading: Promise<MarkdownPreview> | null = null;
-  private previewOpen = false;
+  /** Markdown que se ve en la vista previa: sigue ahí aunque se cierre su pestaña. */
+  private previewPath: string | null = null;
   private github: GithubAccount;
   private debug: Debugger;
   private breakpoints = new BreakpointStore();
@@ -379,6 +381,7 @@ class EditorApp {
     if (update.docChanged) {
       const file = this.openFiles.find((f) => f.path === pane.path);
       if (file && !this.isNotebook(file)) file.content = update.state.doc.toString();
+      if (pane.path === this.previewPath) this.preview?.scheduleRender();
       const twin = this.twinOf(pane);
       for (const tr of update.transactions) {
         if (!twin || !tr.docChanged || tr.annotation(localChange)) continue;
@@ -397,7 +400,6 @@ class EditorApp {
       this.scheduleInlayHints();
       this.scheduleOutlineRefresh();
       this.scheduleAutoSave();
-      this.preview?.scheduleRender();
     }
     if (update.docChanged || update.selectionSet) this.agents?.refreshContext();
     if (update.geometryChanged || update.docChanged || update.viewportChanged) this.minimap.scheduleSync();
@@ -424,6 +426,7 @@ class EditorApp {
   private activatePane(pane: Pane): void {
     if (pane === this.pane || !this.panes.includes(pane)) return;
     this.setActivePane(pane);
+    this.followPreview();
     this.showActiveFile();
   }
 
@@ -436,14 +439,64 @@ class EditorApp {
     this.splitWith(active).view.focus();
   }
 
-  private splitWith(file: OpenFile): Pane {
+  private splitWith(file: OpenFile, side: "left" | "right" = "right"): Pane {
     const panesEl = this.mustGet<HTMLElement>("#editor-panes");
-    panesEl.append(this.createDivider(panesEl));
+    const divider = this.createDivider(panesEl);
     const pane = this.createPane();
-    this.panes.push(pane);
+    if (side === "left") { panesEl.prepend(pane.el, divider); this.panes.unshift(pane); }
+    else { pane.el.before(divider); this.panes.push(pane); }
     panesEl.classList.add("is-split");
+    this.mustGet<HTMLElement>("#btn-split").setAttribute("aria-pressed", "true");
     this.showInPane(pane, file);
     return pane;
+  }
+
+  /** Abre `path` en el otro editor y divide la vista si hace falta. */
+  private async openBeside(path: string): Promise<void> {
+    await this.openAt(path, this.panes.find((pane) => pane !== this.pane) ?? "right");
+  }
+
+  /** Abre `path` en un editor concreto o en uno nuevo a un lado del que hay. */
+  private async openAt(path: string, place: Pane | "left" | "right"): Promise<void> {
+    const file = await this.loadFile(path);
+    if (!file) return;
+    if (!this.activePath) { this.switchToFile(path); return; }
+    for (const pane of this.panes) {
+      const shown = this.openFiles.find((f) => f.path === pane.path);
+      if (shown) shown.scrollTop = this.scrollerOf(pane).scrollTop;
+    }
+    const target = typeof place === "string" ? (this.panes.length > 1 ? this.pane : this.splitWith(file, place)) : this.panes.includes(place) ? place : this.pane;
+    if (target.path !== path) this.showInPane(target, file);
+    this.setActivePane(target);
+    this.followPreview();
+    this.showActiveFile();
+    target.view.focus();
+  }
+
+  /** Suelta un archivo en `pane`; si ya se veía en el otro editor, los dos se intercambian. */
+  private async dropInPane(path: string, pane: Pane): Promise<void> {
+    const other = this.panes.find((p) => p !== pane && p.path === path);
+    const replaced = this.openFiles.find((f) => f.path === pane.path);
+    await this.openAt(path, pane);
+    if (other && replaced && replaced.path !== path && this.panes.includes(other)) this.showInPane(other, replaced);
+  }
+
+  /** Zona del editor bajo el puntero: un lado para dividir, o el editor entero para abrirlo ahí. */
+  private dropZone(path: string, x: number, y: number): DropZone | null {
+    const inside = (box: DOMRect) => x >= box.left && x < box.right && y >= box.top && y < box.bottom;
+    const zone = ({ left, top, width, height }: DOMRect, drop: () => void): DropZone => ({ left, top, width, height, drop });
+    if (!this.activePath) {
+      const box = this.mustGet<HTMLElement>(".editor-main").getBoundingClientRect();
+      return inside(box) ? zone(box, () => void this.openFile(path)) : null;
+    }
+    const pane = this.panes.find(({ el }) => inside(el.getBoundingClientRect()));
+    if (!pane) return null;
+    const box = pane.el.getBoundingClientRect();
+    const share = (x - box.left) / box.width;
+    if (this.panes.length > 1 || (share > 0.3 && share < 0.7)) return zone(box, () => void this.dropInPane(path, pane));
+    const side = share <= 0.3 ? "left" : "right";
+    const half = box.width / 2;
+    return zone(new DOMRect(side === "left" ? box.left : box.left + half, box.top, half, box.height), () => void this.openAt(path, side));
   }
 
   private createDivider(panesEl: HTMLElement): HTMLElement {
@@ -489,6 +542,8 @@ class EditorApp {
     const panesEl = this.mustGet<HTMLElement>("#editor-panes");
     panesEl.querySelector(".pane-divider")!.remove();
     panesEl.classList.remove("is-split");
+    this.mustGet<HTMLElement>("#btn-split").setAttribute("aria-pressed", "false");
+    this.refreshPreview();
     this.rememberSession();
     rest.view.focus();
   }
@@ -512,6 +567,8 @@ class EditorApp {
           const split = this.openFiles.find((f) => f.path === session.split);
           if (split) this.splitWith(split);
         }
+        this.previewPath = session.preview;
+        this.refreshPreview();
       } catch { /* la carpeta ya no existe */ }
     }
     this.sessionReady = true;
@@ -522,7 +579,7 @@ class EditorApp {
 
   private rememberSession(): void {
     if (!this.sessionReady) return;
-    saveSession({ root: this.workspaceRoot, files: this.openFiles.map((f) => f.path), active: this.activePath, split: this.panes.find((pane) => pane !== this.pane)?.path ?? null });
+    saveSession({ root: this.workspaceRoot, files: this.openFiles.map((f) => f.path), active: this.activePath, split: this.panes.find((pane) => pane !== this.pane)?.path ?? null, preview: this.previewPath });
   }
 
   private mustGet<T extends Element>(selector: string): T {
@@ -727,31 +784,37 @@ class EditorApp {
   }
 
   private showTreeContextMenu(x: number, y: number, entry: FsEntry): void {
+    this.showContextMenu(x, y, (addItem) => {
+      if (entry.is_dir) {
+        addItem("Nuevo archivo aquí", () => this.openNewItemDialog("file", entry.path));
+        addItem("Nueva carpeta aquí", () => this.openNewItemDialog("folder", entry.path));
+      } else {
+        addItem("Abrir al lado", () => void this.openBeside(entry.path));
+        addItem("Versiones anteriores", () => void this.openFileHistory(entry.path));
+      }
+      addItem(this.shortcuts.describe("Renombrar", "rename-file"), () => this.openRenameDialog(entry));
+      addItem("Eliminar", () => void this.deleteTreeEntry(entry), true);
+    });
+  }
+
+  private showContextMenu(x: number, y: number, build: (addItem: (label: string, fn: () => void, danger?: boolean) => void) => void): void {
     document.querySelector("#tree-context-menu")?.remove();
     const menu = document.createElement("div");
     menu.id = "tree-context-menu";
     menu.className = "tree-context-menu";
 
-    const addItem = (label: string, fn: () => void, danger = false) => {
+    build((label, fn, danger = false) => {
       const btn = document.createElement("button");
       btn.type = "button";
       btn.textContent = label;
       if (danger) btn.classList.add("danger");
       btn.addEventListener("click", () => { fn(); menu.remove(); });
       menu.appendChild(btn);
-    };
+    });
 
-    if (entry.is_dir) {
-      addItem("Nuevo archivo aquí", () => this.openNewItemDialog("file", entry.path));
-      addItem("Nueva carpeta aquí", () => this.openNewItemDialog("folder", entry.path));
-    }
-    if (!entry.is_dir) addItem("Versiones anteriores", () => void this.openFileHistory(entry.path));
-    addItem(this.shortcuts.describe("Renombrar", "rename-file"), () => this.openRenameDialog(entry));
-    addItem("Eliminar", () => void this.deleteTreeEntry(entry), true);
-
-    menu.style.left = `${x}px`;
-    menu.style.top = `${y}px`;
     document.body.appendChild(menu);
+    menu.style.left = `${Math.max(0, Math.min(x, innerWidth - menu.offsetWidth - 8))}px`;
+    menu.style.top = `${Math.max(0, Math.min(y, innerHeight - menu.offsetHeight - 8))}px`;
     const close = (e: MouseEvent) => { if (!menu.contains(e.target as Node)) { menu.remove(); document.removeEventListener("mousedown", close, true); } };
     setTimeout(() => document.addEventListener("mousedown", close, true), 0);
   }
@@ -821,6 +884,11 @@ class EditorApp {
           const file = reopened.find((f) => f.path === pane.path);
           if (file) this.showInPane(pane, file); else void this.loadLanguage(pane.path);
         }
+        if (this.previewShows(target)) {
+          const renamed = newPath + this.previewPath!.slice(target.path.length);
+          this.previewPath = isMarkdown(renamed) ? renamed : null;
+          this.refreshPreview();
+        }
 
         await this.renderFileTree();
         this.renderTabs();
@@ -856,6 +924,7 @@ class EditorApp {
         if (file.path === entry.path || (entry.is_dir && file.path.startsWith(entry.path + "/"))) await this.closeFile(file.path, true);
       }
       await removePath(entry.path);
+      if (this.previewShows(entry)) this.closePreview();
       await this.renderFileTree();
       this.renderTabs();
       this.setStatus(`Eliminado: ${entry.name}`);
@@ -875,6 +944,7 @@ class EditorApp {
 
   private async openWorkspace(folder: string): Promise<void> {
     this.workspaceRoot = folder;
+    if (!this.openFiles.some((f) => f.path === this.previewPath)) { this.previewPath = null; this.refreshPreview(); }
     this.rememberSession();
     void this.git.refresh();
     this.expandedDirs.clear();
@@ -989,15 +1059,18 @@ class EditorApp {
       row.dataset.path = entry.path;
       row.dataset.name = entry.name;
       row.dataset.isDir = String(entry.is_dir);
-      row.addEventListener("click", async () => {
+      row.addEventListener("click", async (e) => {
         if (entry.is_dir) {
           if (this.expandedDirs.has(entry.path)) this.expandedDirs.delete(entry.path);
           else this.expandedDirs.add(entry.path);
           await this.renderFileTree();
+        } else if (e.ctrlKey || e.metaKey) {
+          await this.openBeside(entry.path);
         } else {
           await this.openFile(entry.path);
         }
       });
+      if (!entry.is_dir) makeDraggable(row, entry.name, (x, y) => this.dropZone(entry.path, x, y));
       row.addEventListener("contextmenu", (e) => { e.preventDefault(); this.showTreeContextMenu(e.clientX, e.clientY, entry); });
       container.appendChild(row);
 
@@ -1010,23 +1083,29 @@ class EditorApp {
   }
 
   private async openFile(path: string, forceText = false): Promise<void> {
+    if (await this.loadFile(path, forceText)) this.switchToFile(path);
+  }
+
+  /** Archivo abierto en `path`; si no lo estaba, lo lee y le pone pestaña. */
+  private async loadFile(path: string, forceText = false): Promise<OpenFile | null> {
     if (!forceText && !isTextLike(path)) {
       this.setStatus("Tipo de archivo no soportado para edición de texto");
-      return;
+      return null;
     }
-    const existing = this.openFiles.find((f) => f.path === path);
-    if (existing) {
-      this.switchToFile(path);
-      return;
-    }
+    const find = () => this.openFiles.find((f) => f.path === path);
+    const existing = find();
+    if (existing) return existing;
     try {
       const content = await readFile(path);
+      const meanwhile = find();
+      if (meanwhile) return meanwhile;
       const file: OpenFile = { path, name: basename(path), content, savedContent: content, scrollTop: 0 };
       this.openFiles.push(file);
-      this.switchToFile(path);
       this.setStatus(`Abierto: ${file.name}`);
+      return file;
     } catch (err) {
       this.setStatus(`No se pudo abrir archivo: ${String(err)}`);
+      return null;
     }
   }
 
@@ -1036,6 +1115,7 @@ class EditorApp {
     const current = this.getActiveFile();
     if (current) current.scrollTop = this.scrollerOf(this.pane).scrollTop;
     this.showInPane(this.pane, next);
+    this.followPreview();
     this.showActiveFile();
     this.view.focus();
   }
@@ -1106,8 +1186,7 @@ class EditorApp {
     if (idx === -1) return;
     this.openFiles.splice(idx, 1);
     this.closeNotebook(file);
-    const next = this.openFiles[idx] ?? this.openFiles[idx - 1] ?? null;
-    if (!next) {
+    if (!this.openFiles.length) {
       const other = this.panes.find((pane) => pane !== this.pane);
       if (other) this.closePane(other);
       this.activePath = null;
@@ -1117,8 +1196,14 @@ class EditorApp {
       return;
     }
     const wasActive = this.activePath === path;
-    for (const pane of this.panes) if (pane.path === path) this.showInPane(pane, next);
-    if (wasActive) { this.showActiveFile(); this.view.focus(); } else this.renderTabs();
+    // El editor pasa a otro archivo que no esté ya a la vista; si no queda ninguno, se quita la división.
+    const beside = this.panes.find((pane) => pane.path !== path)?.path;
+    const next = [this.openFiles[idx], this.openFiles[idx - 1], ...this.openFiles].find((f) => f && f.path !== beside);
+    for (const pane of [...this.panes]) {
+      if (pane.path !== path) continue;
+      if (next) this.showInPane(pane, next); else this.closePane(pane);
+    }
+    if (wasActive) { this.showActiveFile(); this.view.focus(); } else { this.renderTabs(); this.refreshPreview(); }
   }
 
   private renderTabs(): void {
@@ -1149,6 +1234,14 @@ class EditorApp {
       close.addEventListener("click", (e) => { e.stopPropagation(); void this.closeFile(file.path); });
 
       tab.addEventListener("click", () => this.switchToFile(file.path));
+      makeDraggable(tab, file.name, (x, y) => this.dropZone(file.path, x, y));
+      tab.addEventListener("contextmenu", (e) => {
+        e.preventDefault();
+        this.showContextMenu(e.clientX, e.clientY, (addItem) => {
+          addItem("Abrir al lado", () => void this.openBeside(file.path));
+          addItem("Cerrar", () => void this.closeFile(file.path));
+        });
+      });
       tab.append(label);
       if (file.content !== file.savedContent) {
         const dirty = document.createElement("span");
@@ -1244,6 +1337,7 @@ class EditorApp {
       this.setStatus(`Actualizado desde disco: ${file.name}`);
     }
     this.syncDirty();
+    this.refreshPreview();
   }
 
   private showSidebar(view: "files" | "git"): void {
@@ -2005,6 +2099,8 @@ class EditorApp {
     this.bindAgentDivider();
     on("#btn-toggle-agent", () => this.toggleAgents());
     on("#btn-markdown-preview", () => this.togglePreview());
+    on("#btn-preview-close", () => this.closePreview());
+    on("#btn-split", () => this.toggleSplit());
     on("#btn-run", () => void this.run());
     on("#btn-start-folder", () => void this.openFolder());
     on("#btn-start-file", () => this.openNewItemDialog("file"));
@@ -2696,8 +2792,8 @@ class EditorApp {
 
   private loadPreview(): Promise<MarkdownPreview> {
     return (this.previewLoading ??= import("./editor/markdownPreview").then(({ MarkdownPreview }) => (this.preview = new MarkdownPreview(this.mustGet<HTMLElement>("#markdown-preview"), {
-      imageUrl: (target) => invoke<string>("preview_url", { root: this.workspaceRoot, path: this.besideActiveFile(target) }),
-      openFile: (target) => void this.openFile(this.besideActiveFile(target)),
+      imageUrl: (target) => invoke<string>("preview_url", { root: this.workspaceRoot, path: this.besidePreview(target) }),
+      openFile: (target) => void this.openFile(this.besidePreview(target)),
     }))));
   }
 
@@ -2765,9 +2861,9 @@ class EditorApp {
   }
 
   /** Ruta de `target`, que en un archivo Markdown es relativa a su carpeta o, con `/`, al proyecto. */
-  private besideActiveFile(target: string): string {
+  private besidePreview(target: string): string {
     const relative = decodeURIComponent(target.split(/[?#]/)[0]!);
-    const base = relative.startsWith("/") && this.workspaceRoot ? this.workspaceRoot : dirname(this.activePath ?? "");
+    const base = relative.startsWith("/") && this.workspaceRoot ? this.workspaceRoot : dirname(this.previewPath ?? "");
     const parts: string[] = [];
     for (const part of `${base}/${relative}`.replace(/\\/g, "/").split("/")) {
       if (part === "..") parts.pop();
@@ -2777,18 +2873,54 @@ class EditorApp {
   }
 
   private togglePreview(): void {
-    if (!this.activePath || !isMarkdown(this.activePath)) { this.setStatus("Abre un archivo Markdown para ver la vista previa"); return; }
-    this.previewOpen = !this.previewOpen;
+    const path = this.activePath && isMarkdown(this.activePath) ? this.activePath : null;
+    if (this.previewPath && (!path || path === this.previewPath)) { this.closePreview(); return; }
+    if (!path) { this.setStatus("Abre un archivo Markdown para ver la vista previa"); return; }
+    this.previewPath = path;
     this.refreshPreview();
+    this.rememberSession();
+  }
+
+  private closePreview(): void {
+    this.previewPath = null;
+    this.refreshPreview();
+    this.rememberSession();
+    this.view.focus();
+  }
+
+  /** Con la vista previa abierta, ir a otro Markdown la cambia; ir a cualquier otro archivo la deja como está. */
+  private followPreview(): void {
+    if (this.previewPath && this.activePath && isMarkdown(this.activePath)) this.previewPath = this.activePath;
+  }
+
+  /** Si la vista previa muestra `entry` o algo de dentro. */
+  private previewShows(entry: FsEntry): boolean {
+    return this.previewPath === entry.path || (entry.is_dir && !!this.previewPath?.startsWith(entry.path + "/"));
   }
 
   private refreshPreview(): void {
-    const path = this.activePath && isMarkdown(this.activePath) ? this.activePath : null;
+    const path = this.previewPath;
     const button = this.mustGet<HTMLElement>("#btn-markdown-preview");
-    button.classList.toggle("hidden", !path);
-    button.setAttribute("aria-pressed", String(this.previewOpen));
-    if (!path || !this.previewOpen) { this.preview?.attach(null, ""); return; }
-    void this.loadPreview().then((preview) => { if (this.previewOpen && this.activePath === path) preview.attach(this.view, path); });
+    button.classList.toggle("hidden", !this.activePath || !isMarkdown(this.activePath));
+    button.setAttribute("aria-pressed", String(path !== null && path === this.activePath));
+    this.mustGet<HTMLElement>(".editor-main").classList.toggle("only-preview", path !== null && !this.openFiles.length);
+    if (!path) { this.preview?.hide(); return; }
+    void this.showPreview(path);
+  }
+
+  private async showPreview(path: string): Promise<void> {
+    const preview = await this.loadPreview();
+    const find = () => this.openFiles.find((f) => f.path === path);
+    const file = find();
+    try {
+      const saved = file ? "" : await readFile(path);
+      if (this.previewPath !== path || find() !== file) return;
+      preview.show(path, () => file?.content ?? saved, this.paneFor(path)?.view ?? null);
+    } catch (err) {
+      if (this.previewPath !== path || find()) return;
+      this.closePreview();
+      this.setStatus(`No se pudo leer ${basename(path)}: ${String(err)}`);
+    }
   }
 
   private showBuildPanel(): void {
